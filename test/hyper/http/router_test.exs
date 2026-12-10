@@ -227,7 +227,6 @@ defmodule Hyper.Http.RouterTest do
       :get
       |> conn("/v0/vms/invalid-node-1/fork")
       |> Router.call(@opts)
-
   end
 
   test "POST /v0/vms/:id/fork successfully returns 503 when is nil" do

@@ -35,5 +35,4 @@ defmodule Hyper.Http.Plugs.VerifyRequest do
         message: "missing required field(s): #{Enum.join(missing_fields, ", ")}"
     end
   end
-
 end
