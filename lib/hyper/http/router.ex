@@ -54,8 +54,6 @@ defmodule Hyper.Http.Router do
     end
   end
 
-  # TODO - create a vm router and forward all requests that come from path /vm to it
-
   get "/v0/vms" do
     params = conn.query_params
 
@@ -98,22 +96,19 @@ defmodule Hyper.Http.Router do
   end
 
   get "/v0/vms/:id" do
-    case Hyper.Http.Server.get_vm_by_id(id) do
+    case Hyper.Http.Server.get_vm(id) do
       :not_found -> send_json_response(conn, 404, %{status: "Not Found"})
       {:found, vm} -> send_json_response(conn, 200, %{status: "Found", vm: vm})
     end
   end
 
   post "/v0/vms/:vm_id/fork" do
-    case Hyper.fork_vm(vm_id) do
-      {:ok, vm_id} ->
-        id = Hyper.id(vm_id)
+    case Hyper.Http.Server.fork_vm(vm_id) do
+      {:forked, vm} ->
+        send_json_response(conn, 204, %{status: "Forked", vm: vm})
 
-        if id == nil do
-          send_json_response(conn, 503, %{status: "Machine Unreachable"})
-        else
-          send_json_response(conn, 204, %{status: "Forked", vm: node(vm_id)})
-        end
+      {:error, :machine_unreachable} ->
+        send_json_response(conn, 503, %{status: "Machine Unreachable"})
 
       {:error, _} ->
         send_json_response(conn, 503, %{status: "Could not fork vm, try again later"})
@@ -121,15 +116,15 @@ defmodule Hyper.Http.Router do
   end
 
   post "/v0/vms/:vm_id/stop" do
-    case Hyper.stop_vm(vm_id) do
+    case Hyper.Http.Server.stop_vm(vm_id) do
       :ok ->
-        send_json_response(conn, 200, %{status: "Machine Stopped"})
+        send_json_response(conn, 200, %{status: "Machine stopped"})
 
       {:error, :not_found} ->
         send_json_response(conn, 404, %{status: "Machine with #{vm_id} not found"})
 
       {:error, :unreachable} ->
-        send_json_response(conn, 404, %{status: "Machine Unreachable"})
+        send_json_response(conn, 404, %{status: "Machine unreachable"})
     end
   end
 
@@ -149,7 +144,7 @@ defmodule Hyper.Http.Router do
   end
 
   get "/v0/vms/:id/usage" do
-    case Hyper.Http.Server.get_vm_usage_by_id(id) do
+    case Hyper.Http.Server.get_vm_usage(id) do
       :not_found ->
         send_json_response(conn, 404, %{status: "Machine with #{id} not found"})
 

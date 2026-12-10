@@ -83,8 +83,8 @@ defmodule Hyper.Http.Server do
     end
   end
 
-  def get_vm_by_id(id) do
-    case Application.get_env(:hyper, __MODULE__, [])[:get_vm_by_id] do
+  def get_vm(id) do
+    case Application.get_env(:hyper, __MODULE__, [])[:get_vm] do
       fun when is_function(fun, 1) ->
         fun.(id)
 
@@ -96,8 +96,8 @@ defmodule Hyper.Http.Server do
     end
   end
 
-  def get_vm_usage_by_id(id) do
-    case Application.get_env(:hyper, __MODULE__, [])[:get_vm_usage_by_id] do
+  def get_vm_usage(id) do
+    case Application.get_env(:hyper, __MODULE__, [])[:get_vm_usage] do
       fun when is_function(fun, 1) ->
         fun.(id)
 
@@ -105,6 +105,42 @@ defmodule Hyper.Http.Server do
         case Hyper.usage(id) do
           {:error, :not_found} -> :not_found
           {:ok, vm_usage} -> {:ok, vm_usage}
+        end
+    end
+  end
+
+  def fork_vm(vm_id) do
+    case Application.get_env(:hyper, __MODULE__, [])[:fork_vm] do
+      fun when is_function(fun, 1) ->
+        fun.(vm_id)
+
+      _ ->
+        case Hyper.fork_vm(vm_id) do
+          {:ok, vm} ->
+            id = Hyper.id(vm)
+
+            if id == nil do
+              {:error, :machine_unreachable}
+            else
+              {:forked, node(id)}
+            end
+
+          {:error, reason} ->
+            {:error, reason}
+        end
+    end
+  end
+
+  def stop_vm(vm_id) do
+    case Application.get_env(:hyper, __MODULE__, [])[:stop_vm] do
+      fun when is_function(fun, 1) ->
+        fun.(vm_id)
+
+      _ ->
+        case Hyper.stop_vm(vm_id) do
+          :ok -> :ok
+          {:error, :not_found} -> {:error, :not_found}
+          {:error, :unreachable} -> {:error, :unreachable}
         end
     end
   end

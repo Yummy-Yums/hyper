@@ -127,7 +127,7 @@ defmodule Hyper.Http.RouterTest do
 
   test "GET /v0/vms/:id returns 200 successfully with correct id" do
     Application.put_env(:hyper, Hyper.Http.Server,
-      get_vm_by_id: fn
+      get_vm: fn
         "vm-on-node-1" -> {:found, %{"vm_id" => "vm-on-node-1"}}
         _ -> :not_found
       end
@@ -145,8 +145,6 @@ defmodule Hyper.Http.RouterTest do
              "vm" => %{"vm_id" => "vm-on-node-1"}
            }
   end
-
-  # test for post errors
 
   test "POST /v0/vms successfully returns 400 when some fields are missing fields" do
     payload_with_missing_fields = %{
@@ -216,35 +214,110 @@ defmodule Hyper.Http.RouterTest do
     assert Jason.decode!(conn.resp_body) == %{"status" => "Machine Unreachable"}
   end
 
-  test "POST /v0/vms/:id/fork successfully returns 204 forked with vm/node" do
+  test "POST /v0/vms/:id/fork successfully returns 503 forked when service crashes" do
     Application.put_env(:hyper, Hyper.Http.Server,
-      fork_vm_by_id: fn
-        "invalid-node-1" -> :not_found
+      fork_vm: fn
+        "invalid-node-1" -> {:error, "machine crashed"}
+        _ -> {:error, "machine crashed"}
       end
     )
 
     conn =
-      :get
+      :post
       |> conn("/v0/vms/invalid-node-1/fork")
       |> Router.call(@opts)
+
+    assert conn.status == 503
   end
 
   test "POST /v0/vms/:id/fork successfully returns 503 when is nil" do
     Application.put_env(:hyper, Hyper.Http.Server,
-      fork_vm_by_id: fn
-        "invalid-node-1" -> :not_found
+      fork_vm: fn
+        nil -> {:error, :machine_unreachable}
+        _ -> {:error, "machine crashed"}
       end
     )
 
     conn =
-      :get
+      :post
       |> conn("/v0/vms/invalid-node-1/fork")
       |> Router.call(@opts)
+
+    assert conn.status == 503
+  end
+
+  test "POST /v0/vms/:id/fork successfully returns 204 with valid vm_id" do
+    pid = node(self())
+
+    Application.put_env(:hyper, Hyper.Http.Server,
+      fork_vm: fn
+        "vm-on-node-1" -> {:forked, "#{pid}"}
+        _ -> {:error, "not_found"}
+      end
+    )
+
+    conn =
+      :post
+      |> conn("/v0/vms/vm-on-node-1/fork")
+      |> Router.call(@opts)
+
+    assert conn.status == 204
+  end
+
+  test "POST /v0/vms/:id/stop successfully returns 200 with valid vm_id" do
+    Application.put_env(:hyper, Hyper.Http.Server,
+      stop_vm: fn
+        "vm-on-node-1" -> :ok
+        _ -> {:error, :not_found}
+      end
+    )
+
+    conn =
+      :post
+      |> conn("/v0/vms/vm-on-node-1/stop")
+      |> Router.call(@opts)
+
+    assert conn.status == 200
+    assert Jason.decode!(conn.resp_body) == %{"status" => "Machine stopped"}
+  end
+
+  test "POST /v0/vms/:id/stop successfully returns 503 with valid vm_id" do
+    Application.put_env(:hyper, Hyper.Http.Server,
+      stop_vm: fn
+        "vm-on-node-1" -> {:error, :unreachable}
+        _ -> {:error, :not_found}
+      end
+    )
+
+    conn =
+      :post
+      |> conn("/v0/vms/vm-on-node-1/stop")
+      |> Router.call(@opts)
+
+    assert conn.status == 404
+    assert Jason.decode!(conn.resp_body) == %{"status" => "Machine unreachable"}
+  end
+
+  test "POST /v0/vms/:id/stop successfully returns 404 with valid vm_id" do
+    Application.put_env(:hyper, Hyper.Http.Server,
+      stop_vm: fn
+        "vm-on-node-1" -> {:error, :not_found}
+        _ -> {:error, :unreachable}
+      end
+    )
+
+    conn =
+      :post
+      |> conn("/v0/vms/vm-on-node-1/stop")
+      |> Router.call(@opts)
+
+    assert conn.status == 404
+    assert Jason.decode!(conn.resp_body) == %{"status" => "Machine with vm-on-node-1 not found"}
   end
 
   test "GET /v0/vms/:id/usage successfully returns 404 for usage when vm id is invalid" do
     Application.put_env(:hyper, Hyper.Http.Server,
-      get_vm_usage_by_id: fn
+      get_vm_usage: fn
         "invalid-node-1" -> :not_found
       end
     )
@@ -261,7 +334,7 @@ defmodule Hyper.Http.RouterTest do
 
   test "GET /v0/vms/:id/usage successfully returns 200 for usage when node id is valid" do
     Application.put_env(:hyper, Hyper.Http.Server,
-      get_vm_usage_by_id: fn
+      get_vm_usage: fn
         "vm-on-node-1" -> {:ok, 10_023}
       end
     )
