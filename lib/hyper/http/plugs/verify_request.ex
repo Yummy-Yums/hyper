@@ -19,39 +19,21 @@ defmodule Hyper.Http.Plugs.VerifyRequest do
       body_params: payload
     } = conn
 
-    if requires_verification?(path, method) do
-      verify_request!(payload, opts[:fields])
+    case Map.get(opts[:required_fields] || %{}, {method, path}) do
+      nil -> conn
+      fields -> verify_request!(payload, fields)
     end
 
     conn
   end
 
   def verify_request!(params, fields) do
-    keys = Map.keys(params)
+    missing_fields = fields -- Map.keys(params)
 
-    if !contains_fields?(fields) do
-      missing_fields = fields -- keys
-
+    if missing_fields != [] do
       raise IncompleteRequestError,
         message: "missing required field(s): #{Enum.join(missing_fields, ", ")}"
     end
   end
 
-  # change this to simple methods to verify the required fields and _  for missing fields
-  # defp contains_fields?(keys, fields), do: Enum.all?(fields, fn x -> x in keys end)
-
-  defp contains_fields?(%{
-         "image" => _,
-         "boot_args" => _,
-         "type" => _,
-         "architecture" => _,
-         "label" => _
-       }),
-       do: true
-
-  defp contains_fields?(%{"image" => _, "boot_args" => _, "type" => _}), do: true
-  defp contains_fields?(_), do: false
-
-  defp requires_verification?(["/v1/vms"], "POST"), do: true
-  defp requires_verification?(_, _), do: false
 end

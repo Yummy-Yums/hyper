@@ -1,4 +1,7 @@
 defmodule Hyper.Http.Server do
+  @moduledoc """
+   Server which contains logic which route handlers use
+  """
   require Logger
 
   def ready do
@@ -51,7 +54,7 @@ defmodule Hyper.Http.Server do
     %{
       "image" => image_ref,
       "boot_args" => boot_args,
-      "type" => type
+      "instance_type" => type
     } = payload
 
     arch = Map.get(payload, "architecture", nil)
@@ -77,6 +80,32 @@ defmodule Hyper.Http.Server do
 
       {:error, reason} ->
         {:error, reason}
+    end
+  end
+
+  def get_vm_by_id(id) do
+    case Application.get_env(:hyper, __MODULE__, [])[:get_vm_by_id] do
+      fun when is_function(fun, 1) ->
+        fun.(id)
+
+      _ ->
+        case Hyper.whereis(id) do
+          nil -> :not_found
+          vm -> {:found, vm}
+        end
+    end
+  end
+
+  def get_vm_usage_by_id(id) do
+    case Application.get_env(:hyper, __MODULE__, [])[:get_vm_usage_by_id] do
+      fun when is_function(fun, 1) ->
+        fun.(id)
+
+      _ ->
+        case Hyper.usage(id) do
+          {:error, :not_found} -> :not_found
+          {:ok, vm_usage} -> {:ok, vm_usage}
+        end
     end
   end
 

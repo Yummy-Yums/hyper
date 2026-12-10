@@ -31,8 +31,9 @@ defmodule Hyper.Http.Router do
   )
 
   plug(VerifyRequest,
-    create_vm_fields: ["image", "instance_type", "boot_args"],
-    paths: ["/v0/vms"]
+    required_fields: %{
+      {"POST", "/v0/vms"} => ["image", "instance_type", "boot_args"]
+    }
   )
 
   plug(:dispatch)
@@ -79,73 +80,56 @@ defmodule Hyper.Http.Router do
 
   post "/v0/vms" do
     %Plug.Conn{body_params: payload} = conn
-    create_vm_task = run_detached(fn -> Hyper.Http.Server.create_vm(payload) end, 5000)
 
-    case create_vm_task do
-      {:ok, result} ->
-        case result do
-          {:created, vm_id, _node_id, ipv6} ->
-            send_json_response(conn, 201, %{
-              status: "created",
-              vm_id: vm_id,
-              ip_address: ipv6
-            })
+    case Hyper.Http.Server.create_vm(payload) do
+      {:created, vm_id, _node_id, ipv6} ->
+        send_json_response(conn, 201, %{
+          status: "created",
+          vm_id: vm_id,
+          ip_address: ipv6
+        })
 
-          {:error, :machine_unreachable} ->
-            send_json_response(conn, 503, %{status: "Machine Unreachable"})
+      {:error, :machine_unreachable} ->
+        send_json_response(conn, 503, %{status: "Machine Unreachable"})
 
-          {:error, _reason} ->
-            send_json_response(conn, 503, %{error: "Could not create VM, Try again later"})
-        end
-
+      {:error, _reason} ->
+        send_json_response(conn, 500, %{error: "Could not create VM, Try again later"})
     end
   end
 
   get "/v0/vms/:id" do
-    case Hyper.whereis(id) do
-      nil -> send_json_response(conn, 404, %{status: "Not Found"})
-      vm -> send_json_response(conn, 200, %{status: "Found", vm: vm})
+    case Hyper.Http.Server.get_vm_by_id(id) do
+      :not_found -> send_json_response(conn, 404, %{status: "Not Found"})
+      {:found, vm} -> send_json_response(conn, 200, %{status: "Found", vm: vm})
     end
   end
 
   post "/v0/vms/:vm_id/fork" do
-    fork_vm_task = run_detached(fn -> Hyper.fork_vm(vm_id) end, 5000)
+    case Hyper.fork_vm(vm_id) do
+      {:ok, vm_id} ->
+        id = Hyper.id(vm_id)
 
-    case fork_vm_task do
-      {:ok, result} ->
-        case result do
-          {:ok, vm_id} ->
-            id = Hyper.id(vm_id)
-
-            if id == nil do
-              send_json_response(conn, 503, %{status: "Machine Unreachable"})
-            else
-              send_json_response(conn, 204, %{status: "Forked", vm: node(vm_id)})
-            end
-
-          {:error, _} ->
-            send_json_response(conn, 503, %{status: "Could not fork vm, try again later"})
+        if id == nil do
+          send_json_response(conn, 503, %{status: "Machine Unreachable"})
+        else
+          send_json_response(conn, 204, %{status: "Forked", vm: node(vm_id)})
         end
 
+      {:error, _} ->
+        send_json_response(conn, 503, %{status: "Could not fork vm, try again later"})
     end
   end
 
   post "/v0/vms/:vm_id/stop" do
-    stop_vm_task = run_detached(fn -> Hyper.stop_vm(vm_id) end, 10000)
+    case Hyper.stop_vm(vm_id) do
+      :ok ->
+        send_json_response(conn, 200, %{status: "Machine Stopped"})
 
-    case stop_vm_task do
-      {:ok, result} ->
-        case result do
-          :ok ->
-            send_json_response(conn, 200, %{status: "Machine Stopped"})
+      {:error, :not_found} ->
+        send_json_response(conn, 404, %{status: "Machine with #{vm_id} not found"})
 
-          {:error, :not_found} ->
-            send_json_response(conn, 404, %{status: "Machine with #{vm_id} not found"})
-
-          {:error, :unreachable} ->
-            send_json_response(conn, 404, %{status: "Machine Unreachable"})
-        end
-
+      {:error, :unreachable} ->
+        send_json_response(conn, 404, %{status: "Machine Unreachable"})
     end
   end
 
@@ -165,12 +149,12 @@ defmodule Hyper.Http.Router do
   end
 
   get "/v0/vms/:id/usage" do
-    case Hyper.usage(id) do
+    case Hyper.Http.Server.get_vm_usage_by_id(id) do
+      :not_found ->
+        send_json_response(conn, 404, %{status: "Machine with #{id} not found"})
+
       {:ok, vm_usage} ->
         send_json_response(conn, 200, %{vm_usage: vm_usage})
-
-      {:error, :not_found} ->
-        send_json_response(conn, 404, %{status: "Machine with #{id} not found"})
     end
   end
 
@@ -203,11 +187,6 @@ defmodule Hyper.Http.Router do
     end
   end
 
-  # post "/v0/images" do
-  #   conn
-  #   |> send_resp(201, "Get vms per id ")
-  # end
-
   match _ do
     send_json_response(conn, 404, "Oops! Endpoint not found")
   end
@@ -217,16 +196,6 @@ defmodule Hyper.Http.Router do
     |> put_resp_content_type("application/json")
     |> put_resp_header("cache-control", "store")
     |> send_resp(status, Jason.encode!(body))
-  end
-
-  defp run_detached(fun, timeout_ms) do
-    task = Task.Supervisor.async_nolink(Hyper.TaskSupervisor, fun)
-
-    case Task.yield(task, timeout_ms) || Task.shutdown(task, :brutal_kill) do
-      {:ok, result} -> {:ok, result}
-      {:exit, reason} -> {:error, {:crashed, reason}}
-      nil -> {:error, :timeout}
-    end
   end
 
   @impl Plug.ErrorHandler

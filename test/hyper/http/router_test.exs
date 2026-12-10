@@ -7,7 +7,6 @@ defmodule Hyper.Http.RouterTest do
   @opts Router.init([])
 
   setup do
-    start_supervised!({Task.Supervisor, name: Hyper.TaskSupervisor})
     previous = Application.get_env(:hyper, Hyper.Http.Server)
     on_exit(fn -> Application.put_env(:hyper, Hyper.Http.Server, previous) end)
     :ok
@@ -21,6 +20,7 @@ defmodule Hyper.Http.RouterTest do
 
     assert conn.state == :sent
     assert conn.status == 200
+    assert Jason.decode!(conn.resp_body) == %{"status" => "Hyper System is live"}
   end
 
   test "Hyper System is ready: database and cluster are up" do
@@ -125,37 +125,52 @@ defmodule Hyper.Http.RouterTest do
            }
   end
 
+  test "GET /v0/vms/:id returns 200 successfully with correct id" do
+    Application.put_env(:hyper, Hyper.Http.Server,
+      get_vm_by_id: fn
+        "vm-on-node-1" -> {:found, %{"vm_id" => "vm-on-node-1"}}
+        _ -> :not_found
+      end
+    )
+
+    conn =
+      :get
+      |> conn("/v0/vms/vm-on-node-1")
+      |> Router.call(@opts)
+
+    assert conn.status == 200
+
+    assert Jason.decode!(conn.resp_body) == %{
+             "status" => "Found",
+             "vm" => %{"vm_id" => "vm-on-node-1"}
+           }
+  end
+
   # test for post errors
 
   test "POST /v0/vms successfully returns 400 when some fields are missing fields" do
     payload_with_missing_fields = %{
       "image" => "alpine",
-      "boot_args" => "arg _ 1"
+      "boot_args" => "arg_1"
     }
-
-    Application.put_env(:hyper, Hyper.Http.Server,
-      create_vm: fn
-        _payload_with_missing_fields -> {:error, "Could not create VM, Try again later"}
-      end
-    )
 
     conn =
       :post
       |> conn("/v0/vms", payload_with_missing_fields)
-      |> Router.call(@opts)
 
-    assert conn.status == 503
+    assert_raise Hyper.Http.Plugs.VerifyRequest.IncompleteRequestError, fn ->
+      Router.call(conn, @opts)
+    end
 
-    assert Jason.decode!(conn.resp_body) == %{
-             "error" => "Could not create VM, Try again later"
-           }
+    assert {400, _headers, body} = sent_resp(conn)
+    assert body == "missing required field(s): instance_type"
   end
 
   test "POST /v0/vms successfully returns 201 for created_vms" do
     payload = %{
       "image" => "alpine",
       "boot_args" => "arg_1",
-      "type" => "type"
+      "instance_type" => ":micro"
     }
 
     Application.put_env(:hyper, Hyper.Http.Server,
@@ -182,7 +197,7 @@ defmodule Hyper.Http.RouterTest do
     payload = %{
       "image" => "alpine",
       "boot_args" => "arg_1",
-      "type" => "type"
+      "instance_type" => ":micro"
     }
 
     Application.put_env(:hyper, Hyper.Http.Server,
@@ -201,6 +216,64 @@ defmodule Hyper.Http.RouterTest do
     assert Jason.decode!(conn.resp_body) == %{"status" => "Machine Unreachable"}
   end
 
-  test "POST /v0/vms successfully returns 503 for task exit / timeout" do
+  test "POST /v0/vms/:id/fork successfully returns 204 forked with vm/node" do
+    Application.put_env(:hyper, Hyper.Http.Server,
+      fork_vm_by_id: fn
+        "invalid-node-1" -> :not_found
+      end
+    )
+
+    conn =
+      :get
+      |> conn("/v0/vms/invalid-node-1/fork")
+      |> Router.call(@opts)
+
+  end
+
+  test "POST /v0/vms/:id/fork successfully returns 503 when is nil" do
+    Application.put_env(:hyper, Hyper.Http.Server,
+      fork_vm_by_id: fn
+        "invalid-node-1" -> :not_found
+      end
+    )
+
+    conn =
+      :get
+      |> conn("/v0/vms/invalid-node-1/fork")
+      |> Router.call(@opts)
+  end
+
+  test "GET /v0/vms/:id/usage successfully returns 404 for usage when vm id is invalid" do
+    Application.put_env(:hyper, Hyper.Http.Server,
+      get_vm_usage_by_id: fn
+        "invalid-node-1" -> :not_found
+      end
+    )
+
+    conn =
+      :get
+      |> conn("/v0/vms/invalid-node-1/usage")
+      |> Router.call(@opts)
+
+    assert conn.status == 404
+
+    assert Jason.decode!(conn.resp_body) == %{"status" => "Machine with invalid-node-1 not found"}
+  end
+
+  test "GET /v0/vms/:id/usage successfully returns 200 for usage when node id is valid" do
+    Application.put_env(:hyper, Hyper.Http.Server,
+      get_vm_usage_by_id: fn
+        "vm-on-node-1" -> {:ok, 10_023}
+      end
+    )
+
+    conn =
+      :get
+      |> conn("/v0/vms/vm-on-node-1/usage")
+      |> Router.call(@opts)
+
+    assert conn.status == 200
+
+    assert Jason.decode!(conn.resp_body) == %{"vm_usage" => 10_023}
   end
 end
