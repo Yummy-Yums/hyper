@@ -247,11 +247,11 @@ defmodule Hyper.Http.RouterTest do
   end
 
   test "POST /v0/vms/:id/fork successfully returns 204 with valid vm_id" do
-    pid = node(self())
+    id = "vm-on-node-2"
 
     Application.put_env(:hyper, Hyper.Http.Server,
       fork_vm: fn
-        "vm-on-node-1" -> {:forked, "#{pid}"}
+        "vm-on-node-1" -> {:forked, id}
         _ -> {:error, "not_found"}
       end
     )
@@ -261,7 +261,14 @@ defmodule Hyper.Http.RouterTest do
       |> conn("/v0/vms/vm-on-node-1/fork")
       |> Router.call(@opts)
 
-    assert conn.status == 204
+    assert conn.status == 200
+
+    assert Jason.decode(conn.resp_body) ==
+             {:ok,
+              %{
+                "status" => "Forked",
+                "vm" => id
+              }}
   end
 
   test "POST /v0/vms/:id/stop successfully returns 200 with valid vm_id" do
@@ -347,5 +354,96 @@ defmodule Hyper.Http.RouterTest do
     assert conn.status == 200
 
     assert Jason.decode!(conn.resp_body) == %{"vm_usage" => 10_023}
+  end
+
+  test "PUT /v0/vms/:vm_id/set_firewall returns 200 " do
+    firewall = %{
+      "inbound" => [%{"protocol" => "tcp", "ports" => [22, 22]}],
+      "outbound" => false
+    }
+
+    Application.put_env(:hyper, Hyper.Http.Server,
+      set_firewall: fn
+        "vm-on-node-1", ^firewall -> :ok
+        _, _ -> {:error, :runtime_error}
+      end
+    )
+
+    conn =
+      :put
+      |> conn("/v0/vms/vm-on-node-1/set_firewall", %{"firewall" => firewall})
+      |> Router.call(@opts)
+
+    assert conn.status == 200
+    assert Jason.decode!(conn.resp_body) == %{"status" => "Firewall set"}
+  end
+
+  test "PUT /v0/vms/:vm_id/set_firewall returns 404" do
+    firewall = %{
+      "inbound" => [%{"protocol" => "tcp", "ports" => [22, 22]}],
+      "outbound" => false
+    }
+
+    Application.put_env(:hyper, Hyper.Http.Server,
+      set_firewall: fn
+        "vm-on-node-1", ^firewall -> {:error, :not_found}
+        _, _ -> {:error, :runtime_error}
+      end
+    )
+
+    conn =
+      :put
+      |> conn("/v0/vms/vm-on-node-1/set_firewall", %{"firewall" => firewall})
+      |> Router.call(@opts)
+
+    assert conn.status == 404
+    assert Jason.decode!(conn.resp_body) == %{"status" => "Machine with vm-on-node-1 not found"}
+  end
+
+  test "PUT /v0/vms/:vm_id/set_firewall returns 503" do
+    firewall = %{
+      "inbound" => [%{"protocol" => "tcp", "ports" => [22, 22]}],
+      "outbound" => false
+    }
+
+    Application.put_env(:hyper, Hyper.Http.Server,
+      set_firewall: fn
+        "vm-on-node-1", ^firewall -> {:error, :machine_unreachable}
+        _, _ -> {:error, :runtime_error}
+      end
+    )
+
+    conn =
+      :put
+      |> conn("/v0/vms/vm-on-node-1/set_firewall", %{"firewall" => firewall})
+      |> Router.call(@opts)
+
+    assert conn.status == 503
+    assert Jason.decode!(conn.resp_body) == %{"status" => "Machine Unreachable"}
+  end
+
+  test "PUT /v0/vms/:vm_id/set_firewall returns 500" do
+    firewall = %{
+      "inbound" => [%{"protocol" => "tcp", "ports" => [22, 22]}],
+      "outbound" => false
+    }
+
+    Application.put_env(:hyper, Hyper.Http.Server,
+      set_firewall: fn
+        "vm-on-node-1", ^firewall -> {:error, "service unavailable"}
+        _, _ -> {:error, :runtime_error}
+      end
+    )
+
+    conn =
+      :put
+      |> conn("/v0/vms/vm-on-node-1/set_firewall", %{"firewall" => firewall})
+      |> Router.call(@opts)
+
+    assert conn.status == 500
+
+    assert Jason.decode!(conn.resp_body) == %{
+             "status" => "Could not set firewall, try again later"
+           }
   end
 end

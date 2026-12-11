@@ -105,7 +105,7 @@ defmodule Hyper.Http.Router do
   post "/v0/vms/:vm_id/fork" do
     case Hyper.Http.Server.fork_vm(vm_id) do
       {:forked, vm} ->
-        send_json_response(conn, 204, %{status: "Forked", vm: vm})
+        send_json_response(conn, 200, %{status: "Forked", vm: vm})
 
       {:error, :machine_unreachable} ->
         send_json_response(conn, 503, %{status: "Machine Unreachable"})
@@ -135,11 +135,14 @@ defmodule Hyper.Http.Router do
       :ok ->
         send_json_response(conn, 200, %{status: "Firewall set"})
 
-      :not_found ->
+      {:error, :not_found} ->
         send_json_response(conn, 404, %{status: "Machine with #{vm_id} not found"})
 
-      :unreachable ->
-        send_json_response(conn, 404, %{status: "Machine Unreachable"})
+      {:error, :machine_unreachable} ->
+        send_json_response(conn, 503, %{status: "Machine Unreachable"})
+
+      {:error, _} ->
+        send_json_response(conn, 500, %{status: "Could not set firewall, try again later"})
     end
   end
 

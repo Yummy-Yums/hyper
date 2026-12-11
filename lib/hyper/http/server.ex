@@ -122,7 +122,7 @@ defmodule Hyper.Http.Server do
             if id == nil do
               {:error, :machine_unreachable}
             else
-              {:forked, node(id)}
+              {:forked, id}
             end
 
           {:error, reason} ->
@@ -146,6 +146,16 @@ defmodule Hyper.Http.Server do
   end
 
   def set_firewall(vm_id, get_firewall) do
+    case Application.get_env(:hyper, __MODULE__, [])[:set_firewall] do
+      fun when is_function(fun, 2) ->
+        fun.(vm_id, get_firewall)
+
+      _ ->
+        _set_firewall(vm_id, get_firewall)
+    end
+  end
+
+  def _set_firewall(vm_id, get_firewall) do
     firewall = %Hyper.Vm.Firewall{
       inbound: Map.get(get_firewall, "inbound"),
       outbound_blocked: Map.get(get_firewall, "outbound")
