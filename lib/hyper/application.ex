@@ -27,8 +27,6 @@ defmodule Hyper.Application do
         # registries on boot.
         Hyper.Cluster,
         Hyper.Node,
-        # this is for testing routes which run tasks
-        {Task.Supervisor, name: Hyper.TaskSupervisor}
       ] ++ Hyper.Grpc.server_children() ++ Hyper.Http.server_children()
 
     Supervisor.start_link(children, strategy: :one_for_one, name: Hyper.Supervisor)

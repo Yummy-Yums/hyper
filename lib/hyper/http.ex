@@ -3,20 +3,32 @@ defmodule Hyper.Http do
     Public Http Interface to a Hyper Cluster
   """
 
+  require Logger
   alias Hyper.Cfg.Http, as: Config
 
   @doc """
-  The Http Server's Supervisor child, or `[]` when the server is diabled i.e. the default.
-  Spliced into the application's supervision tree at boot.
+  Processes for serving the HTTP API.
   """
   @spec server_children :: [{module(), keyword()}]
   def server_children do
     config = Config.load()
 
     if config.enabled do
-      [{Plug.Cowboy, Config.server_options(config)}]
+      server_opts = Config.server_options(config)
+      log_startup(config, server_opts)
+      [{Plug.Cowboy, server_opts}]
     else
       []
     end
+  end
+
+  defp log_startup(config, server_opts) do
+    opts = Keyword.get(server_opts, :options, [])
+    ip = Keyword.get(opts, :ip, {127, 0, 0, 1}) |> :inet.ntoa() |> to_string()
+    port = Keyword.get(opts, :port, config.port)
+    scheme = Keyword.get(server_opts, :scheme, :http)
+    plug = Keyword.get(server_opts, :plug)
+
+    Logger.info("Running #{inspect(plug)} with Cowboy using #{scheme}://#{ip}:#{port}")
   end
 end

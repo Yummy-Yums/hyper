@@ -2,13 +2,14 @@ defmodule Hyper.Http.Server do
   @moduledoc """
    Server which contains logic which route handlers use
   """
+  use OpenTelemetryDecorator
   require Logger
 
   def ready do
     result =
       case Application.get_env(:hyper, __MODULE__, [])[:ready] do
         fun when is_function(fun, 0) -> fun.()
-        _ -> Hyper.Http.Server.Health.ready()
+        _ -> Hyper.Health.ready()
       end
 
     case result do
@@ -17,6 +18,7 @@ defmodule Hyper.Http.Server do
     end
   end
 
+  @decorate with_span("Hyper.Http.Server.list_vms", include: [:page_size])
   def list_vms(page_size, page_token \\ "") do
     case Application.get_env(:hyper, __MODULE__, [])[:list_vms] do
       fun when is_function(fun, 2) -> fun.(page_size, page_token)
@@ -43,6 +45,7 @@ defmodule Hyper.Http.Server do
     end
   end
 
+  @decorate with_span("Hyper.Http.Server.create_vm")
   def create_vm(payload) do
     case Application.get_env(:hyper, __MODULE__, [])[:create_vm] do
       fun when is_function(fun, 1) -> fun.(payload)
@@ -83,6 +86,7 @@ defmodule Hyper.Http.Server do
     end
   end
 
+  @decorate with_span("Hyper.Http.Server.get_vm", include: [:id])
   def get_vm(id) do
     case Application.get_env(:hyper, __MODULE__, [])[:get_vm] do
       fun when is_function(fun, 1) ->
@@ -96,6 +100,7 @@ defmodule Hyper.Http.Server do
     end
   end
 
+  @decorate with_span("Hyper.Http.Server.get_vm_usage", include: [:id])
   def get_vm_usage(id) do
     case Application.get_env(:hyper, __MODULE__, [])[:get_vm_usage] do
       fun when is_function(fun, 1) ->
@@ -109,6 +114,7 @@ defmodule Hyper.Http.Server do
     end
   end
 
+  @decorate with_span("Hyper.Http.Server.fork_vm", include: [:vm_id])
   def fork_vm(vm_id) do
     case Application.get_env(:hyper, __MODULE__, [])[:fork_vm] do
       fun when is_function(fun, 1) ->
@@ -131,6 +137,7 @@ defmodule Hyper.Http.Server do
     end
   end
 
+  @decorate with_span("Hyper.Http.Server.stop_vm", include: [:vm_id])
   def stop_vm(vm_id) do
     case Application.get_env(:hyper, __MODULE__, [])[:stop_vm] do
       fun when is_function(fun, 1) ->
@@ -145,6 +152,7 @@ defmodule Hyper.Http.Server do
     end
   end
 
+  @decorate with_span("Hyper.Http.Server.set_firewall", include: [:vm_id])
   def set_firewall(vm_id, get_firewall) do
     case Application.get_env(:hyper, __MODULE__, [])[:set_firewall] do
       fun when is_function(fun, 2) ->
@@ -168,6 +176,7 @@ defmodule Hyper.Http.Server do
       {:error, :runtime_error}
   end
 
+  @decorate with_span("Hyper.Http.Server.exec_vm", include: [:id])
   def exec_vm(id, argv, opts) do
     case Application.get_env(:hyper, __MODULE__, [])[:exec_vm] do
       fun when is_function(fun, 3) -> fun.(id, argv, opts)

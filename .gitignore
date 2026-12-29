@@ -4,6 +4,7 @@
 /doc
 /.fetch
 .vscode
+*.idea
 erl_crash.dump
 *.ez
 *.beam

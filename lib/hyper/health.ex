@@ -1,10 +1,11 @@
-defmodule Hyper.Http.Server.Health do
+defmodule Hyper.Health do
   @moduledoc """
     Health checks module. `live/0` only proves a simple health endpoint check.
     `ready/0` checks if the system's components are ready to do useful work
   """
 
-  @timeout_limit 1_000
+  @timeout_limit Unit.Time.s(1)
+  @timeout_limit_ms Unit.Time.as_ms(@timeout_limit)
 
   @spec ready() :: {:ok | :error, %{:atom => String.t()}}
   def ready do
@@ -15,7 +16,7 @@ defmodule Hyper.Http.Server.Health do
 
     results =
       db_and_cluster_checks
-      |> Enum.zip(Task.yield_many(tasks, @timeout_limit))
+      |> Enum.zip(Task.yield_many(tasks, @timeout_limit_ms))
       |> Enum.map(fn
         {{name, _}, {_task, {:ok, :up}}} ->
           {name, :up}
@@ -35,7 +36,7 @@ defmodule Hyper.Http.Server.Health do
   defp checks, do: [database: &database_up?/0, cluster: &cluster_active?/0]
 
   defp database_up? do
-    case Hyper.Img.Db.Repo.query("SELECT 1", [], timeout: @timeout_limit) do
+    case Hyper.Img.Db.Repo.query("SELECT 1", [], timeout: @timeout_limit_ms) do
       {:ok, _} -> :up
       {:error, _} -> :down
     end

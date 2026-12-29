@@ -1,7 +1,7 @@
 defmodule Hyper.Cfg.Http do
   @moduledoc """
 
-  Http server configuration, read from application env into a struct:
+  Http server configuration, read from application env:
 
       config :hyper, Hyper.Cfg.Http,
         enabled: true,
@@ -23,8 +23,6 @@ defmodule Hyper.Cfg.Http do
 
   defstruct enabled: false, port: @default_port, http_server_opts: []
 
-  # Add the Credential after clarifying
-
   @type t :: %__MODULE__{
           enabled: boolean(),
           port: :inet.port_number(),
@@ -33,7 +31,7 @@ defmodule Hyper.Cfg.Http do
 
   @type ip_address :: :inet.ip4_address() | :inet.ip6_address()
 
-  @doc "Load the Http server configuration: config.exs > [server] toml > defaults."
+  @doc "Load the Http server configuration"
   @spec load() :: t()
   def load do
     %__MODULE__{
@@ -69,7 +67,7 @@ defmodule Hyper.Cfg.Http do
     end
   end
 
-  defp ip(_), do: nil
+  defp ip(_), do: raise("missing ip address")
 
   @doc """
   The `Http.Server.Supervisor` options for this config: the endpoint and port,
