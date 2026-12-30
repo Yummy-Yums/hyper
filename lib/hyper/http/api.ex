@@ -10,7 +10,5 @@ defmodule Hyper.Http.Api do
     |> Plug.Conn.send_resp(status, Jason.encode!(body))
   end
 
-  # this is for extra context, code can be a msg as well
-  # i don't know whether to 
   def error(code, message), do: %{error: %{code: code, message: message}}
 end
