@@ -145,9 +145,7 @@ defmodule Hyper.Http.Server do
       _ ->
         case Hyper.usage(id) do
           {:error, :not_found} -> :not_found
-          {:ok, %Unit.Time{} = vm_usage} -> {:ok, Unit.Time.as_us(vm_usage)}
-          {:ok, vm_usage} -> {:ok, vm_usage}
-          other -> other
+          {:ok, vm_usage} -> {:ok, Unit.Time.as_us(vm_usage)}
         end
     end
   end
@@ -308,9 +306,6 @@ defmodule Hyper.Http.Server do
   def _exec_vm(id, argv, opts) do
     case Hyper.exec(id, argv, exec_opts(opts)) do
       {:ok, %{stdout: stdout, stderr: stderr, exit_code: code}} ->
-        stdout = stdout || ""
-        stderr = stderr || ""
-
         if stdout == "" and stderr != "" do
           {:stderr, stderr, code}
         else

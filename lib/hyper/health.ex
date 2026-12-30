@@ -22,7 +22,7 @@ defmodule Hyper.Health do
           {name, :up}
 
         {{name, _}, {task, nil}} ->
-          Task.shutdown(task, :brutal_kill)
+          _ = Task.shutdown(task, :brutal_kill)
           {name, :down}
 
         {{name, _}, _} ->
