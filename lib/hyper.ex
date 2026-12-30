@@ -16,9 +16,19 @@ defmodule Hyper do
   Placement: scheduled onto the most available node (`Hyper.Cluster.Scheduler`),
   preferring nodes that already have the image's layers resident. On the chosen
   node a per-VM writable rootfs is built over the image and the guest is booted.
+
+  If the node stops answering during placement, the VM may still have booted.
+  `{:error, {:placement_unknown, vm_id}}` gives the caller its id for
+  `whereis/1` or `stop_vm/1`. Retrying creation could start a second VM.
   """
   @spec create_vm(Hyper.Vm.Spec.t()) :: {:ok, Hyper.Vm.t()} | {:error, term()}
   def create_vm(%Hyper.Vm.Spec{} = spec) do
+    with {:ok, {_vm_id, pid}} <- place_vm(spec), do: {:ok, pid}
+  end
+
+  @doc false
+  @spec place_vm(Hyper.Vm.Spec.t()) :: {:ok, {Hyper.Vm.Id.t(), Hyper.Vm.t()}} | {:error, term()}
+  def place_vm(%Hyper.Vm.Spec{} = spec) do
     with {:ok, arch} <- resolve_arch(spec.arch),
          {:ok, guest_services} <- Hyper.GuestService.resolve_all(spec.guest_services),
          :ok <- fits_disk(spec.img_id, spec.type) do
@@ -35,7 +45,8 @@ defmodule Hyper do
       layers = Hyper.Img.Db.Image.chain_sizes(spec.img_id)
 
       case Hyper.Cluster.Scheduler.run(instance_spec, layers, start_fun, stop_fun) do
-        {:ok, {_node, pid}} -> {:ok, pid}
+        {:ok, {_node, pid}} -> {:ok, {vm_id, pid}}
+        {:error, :node_unreachable} -> {:error, {:placement_unknown, vm_id}}
         {:error, _} = err -> err
       end
     end
@@ -111,6 +122,42 @@ defmodule Hyper do
   @decorate with_span("Hyper.exec", include: [:node, :vm_id])
   defp route(node, vm_id, argv, opts) do
     Hyper.Rpc.call(node, Hyper.Node, :exec, [vm_id, argv, opts])
+  catch
+    :error, {:erpc, _} -> {:error, :node_unreachable}
+  end
+
+  @doc """
+  Wait for `vm` until its reachable.
+
+  `create_vm/1` returns while the guest is still booting, so before you can talk to it, you need
+  to `await_boot`.
+
+  `{:error, :timeout}` if the VM is not up within `timeout`, `{:error, :not_found}`
+  if it is not running, `{:error, :node_unreachable}` if its node cannot be reached.
+  """
+  @spec await_boot(Hyper.Vm.t() | Hyper.Vm.Id.t(), Unit.Time.t()) ::
+          :ok | {:error, :timeout | :not_found | :node_unreachable}
+  def await_boot(vm, timeout \\ Unit.Time.s(30))
+
+  def await_boot(vm, timeout) when is_pid(vm) do
+    case id(vm) do
+      nil -> {:error, :not_found}
+      vm_id -> await_boot_on(node(vm), vm_id, timeout)
+    end
+  end
+
+  def await_boot(vm_id, timeout) when is_binary(vm_id) do
+    case whereis(vm_id) do
+      nil -> {:error, :not_found}
+      node -> await_boot_on(node, vm_id, timeout)
+    end
+  end
+
+  @spec await_boot_on(node(), Hyper.Vm.Id.t(), Unit.Time.t()) ::
+          :ok | {:error, :timeout | :node_unreachable}
+  @decorate with_span("Hyper.await_boot", include: [:node, :vm_id])
+  defp await_boot_on(node, vm_id, timeout) do
+    Hyper.Rpc.call(node, Hyper.Node, :await_boot, [vm_id, timeout])
   catch
     :error, {:erpc, _} -> {:error, :node_unreachable}
   end
@@ -241,13 +288,21 @@ defmodule Hyper do
   @doc """
   Fork the running VM `vm_id`: boot a child from a copy-on-write clone of its
   disk, colocated when the parent's node has room and re-placed cluster-wide
-  otherwise. Returns the child VM. See `Hyper.Vm.fork/1` for the semantics.
+  otherwise. Returns the child VM, or `{:error, {:placement_unknown, child_id}}`
+  when it may have booted regardless. See `Hyper.Vm.fork/1` for the semantics.
   """
   @spec fork_vm(Hyper.Vm.Id.t()) :: {:ok, Hyper.Vm.t()} | {:error, term()}
   def fork_vm(vm_id) when is_binary(vm_id) do
+    with {:ok, {_child_id, child}} <- place_fork(vm_id), do: {:ok, child}
+  end
+
+  @doc false
+  @spec place_fork(Hyper.Vm.Id.t()) ::
+          {:ok, {Hyper.Vm.Id.t(), Hyper.Vm.t()}} | {:error, term()}
+  def place_fork(vm_id) when is_binary(vm_id) do
     case Hyper.Cluster.Routing.supervisor_of(vm_id) do
       nil -> {:error, :not_found}
-      pid -> Hyper.Vm.fork(pid)
+      pid -> Hyper.Vm.place_fork(pid)
     end
   end
 

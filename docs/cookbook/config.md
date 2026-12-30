@@ -6,9 +6,9 @@ Configuring `Hyper` is done through four layers, in priority:
 
 | File                     | Description |
 | ------------------------ | ----------- |
-| `/etc/hyper/config.exs`  | The `config.exs` file is exclusively used by the unprivileged `hyper` application. The purpose of this file is to allow you to load configuration values at runtime. If you are using a secrets manager, this is the right place to load the secrets. Must be owned by `root` and only writeable by `root`. |
-| `/etc/hyper/config.toml` | The `/etc/hyper/config.toml` file is used for static configuration. Unlike `config.exs`, it is used by both `Hyper` and `hyper-suidhelper` which means that it can impact the behavior of a process running under `root`. Must be owned by `root` and only writable by `root`. |
+| `/etc/hyper/config.exs`  | The `config.exs` file is exclusively used by the unprivileged `hyper` application. The purpose of this file is to allow you to load configuration values at runtime. If you are using a secrets manager, this is the right place to load the secrets. Must be owned by `root` and only writeable by `root`. When you embed Hyper as a dependency, use your own application's `config/runtime.exs` instead. |
 | Compile-Time `config.exs` | The compile-time configuration is generally used to fine-tune the performance of Hyper. You likely do not need to edit most of the configuration fields exposed by this file for day-to-day usage, but they are available for you to tweak. |
+| `/etc/hyper/config.toml` | The `/etc/hyper/config.toml` file is used for static configuration. Unlike `config.exs`, it is used by both `Hyper` and `hyper-suidhelper` which means that it can impact the behavior of a process running under `root`. Must be owned by `root:root` and only writable by `root`. |
 | Defaults                 | `Hyper` has a set of sane defaults for some, but not all config fields. |
 
 **Note that not all layers allow all configuration fields to be tweaked.** Read
@@ -50,7 +50,6 @@ configurable:
 | `firecracker` | -             | `.firecracker` | -                                   | [Safe Path](#safe-path) |
 | `jailer`      | -             | `.jailer`      | -                                   | [Safe Path](#safe-path) |
 | `dmsetup`     | -             | `.dmsetup`     | `"/usr/sbin/dmsetup"`               | [Safe Path](#safe-path) |
-| `losetup`     | -             | `.losetup`     | `"/usr/sbin/losetup"`               | [Safe Path](#safe-path) |
 | `nft`         | -             | `.nft`         | `"/usr/sbin/nft"`                   | [Safe Path](#safe-path). Applies the host's and each VM's IPv4 NAT. |
 | `thin_dump`   | -             | `.thin_dump`   | `"/usr/sbin/thin_dump"`             | [Safe Path](#safe-path). Reads thin snapshot metadata for fork publish; required for `Hyper.Vm.fork/1`'s cross-node path (same-node `fast_fork/1` is unaffected). |
 | `mke2fs`      | `.mke2fs`     | `.mke2fs`      | `$PATH["mke2fs"]`                   |  |
@@ -81,7 +80,6 @@ config :hyper, Hyper.Cfg.Tools,
 firecracker = "/opt/firecracker/firecracker"
 jailer      = "/opt/firecracker/jailer"
 dmsetup     = "/usr/sbin/dmsetup"
-losetup     = "/usr/sbin/losetup"
 thin_dump   = "/usr/sbin/thin_dump"
 
 # Node tools -- may also be set in config.exs, which wins when both are set.
@@ -117,9 +115,9 @@ uid_gid_range = [900000, 999999]
 | `uplink`      | -            | `.uplink`      | -       | **Required.** The host interface VM traffic leaves through (`if0` in the [networking cookbook](networking.md)). |
 | `ipv6_prefix` | -            | `.ipv6_prefix` | -       | **Required.** The routed IPv6 prefix on `uplink`, global unicast and `/64` or shorter. VMs take their addresses from `<prefix>:1::/80`. |
 | `resolver`    | -            | `.resolver`    | `"1.1.1.1"` | The IPv4 DNS resolver guests reach through their gateway, `172.16.0.1`. |
-| `blocked`     | -            | `.blocked`     | special-purpose ranges | CIDRs VMs may not send to. The default is the [IANA special-purpose](https://www.iana.org/assignments/iana-ipv4-special-registry/) ranges providers keep their networks and metadata services in; a list replaces it, and `[]` blocks nothing. `ipv6_prefix` and `resolver` may not overlap it. |
+| `blocked`     | -            | `.blocked`     | [`[net] blocked` ranges](networking.md#host) | Blocks VM access to these CIDRs. Replaces the default list. Make sure `ipv6_prefix` and `resolver` do not overlap these ranges. |
 
-A node refuses to start without this table: VM networking is not optional.
+A node refuses to start without this table.
 
 <!-- tabs open -->
 ### `config.toml`
@@ -131,6 +129,30 @@ ipv6_prefix = "2001:db8::/64"
 ```
 <!-- tabs close -->
 
+## Security Configuration
+
+Hyper checks whether your kernel is affected by known KVM guest-to-host
+escapes and refuses to boot when a kernel is [not
+patched](install.md#kvm-nested-virtualization).
+
+You can override this with `allow_vulnerable_kernel = true`. Be smart about
+this.
+
+### `config.exs`
+
+```elixir
+config :hyper, Hyper.Cfg.Security,
+  allow_vulnerable_kernel: false
+```
+
+### `config.toml`
+
+```toml
+[security]
+# optional -- default shown.
+allow_vulnerable_kernel = false
+```
+
 ## gRPC Configuration
 
 Hyper supports a [gRPC](https://grpc.io/) interface enabling you to interface
@@ -141,7 +163,7 @@ with `Hyper` from any language.
 | `enabled`      | `.enabled`      | `.enabled`      | `false` |  |
 | `port`         | `.port`         | `.port`         | `50051` | The port on which to serve the interface. |
 | `cred`         | `.cred`         | `.cred`         | `nil`   | Either a `GRPC.Credential` or a TOML struct `{ cert = "/path/to/cert.pem", key = "/path/to/key.pem"}`. Cleartext mode when `nil`. |
-| `adapter_opts` | `.adapter_opts` | `.adapter_opts` | `[]`    | Options forwarded to the gRPC server adapter, e.g. the bind address `ip: {0, 0, 0, 0}`. |
+| `adapter_opts` | `.adapter_opts` | -               | `[]`    | Options forwarded to the gRPC server adapter, e.g. the bind address `ip: {0, 0, 0, 0}`. |
 
 > #### Uniqueness {: .info}
 >
@@ -249,20 +271,21 @@ headers = { "authorization" = "Bearer YOUR_TOKEN" }
 
 ## Budget Configuration
 
-Hyper allows you to control the absolute maximal budgets that are available to
-all VMs on a particular node. Every field has a built-in default; set only the
+Hyper allows you to control how much of each resource a node offers its VMs.
+See [Budgets](./architecture.md#budgets) for the difference between reserved
+and shared resources. Every field has a built-in default; set only the
 keys you need to change.
 
 | Config Key         | `config.exs`        | `config.toml`       | Default   | Notes |
 | ------------------ | ------------------- | ------------------- | --------- | ----- |
-| `mem_max`          | `.mem_max`          | `.mem_max`          | `4 GiB`   | [$\alpha$ (hard) budget](./architecture.md#budgets): total [unit](#unit) of RAM the node offers VMs. Must not exceed available system memory. |
-| `disk_max`         | `.disk_max`         | `.disk_max`         | `4 GiB`   | [$\alpha$ (hard) budget](./architecture.md#budgets): total [unit](#unit) of disk the node offers VMs. Must not exceed available disk or Hyper won't boot. |
-| `cpu_max_load`     | `.cpu_max_load`     | `.cpu_max_load`     | `0.8`     | [$\beta$ (soft) budget](./architecture.md#budgets): instantaneous CPU load threshold, a fraction `0.0`–`1.0` of the cap. |
-| `cpu_max_cap`      | `.cpu_max_cap`      | `.cpu_max_cap`      | `4.0`     | [$\beta$ (soft) budget](./architecture.md#budgets): soft CPU capacity in cores (a float). Optional — an explicit `nil` in `config.exs` disables the cap. |
-| `disk_bw_cap`      | `.disk_bw_cap`      | `.disk_bw_cap`      | `1 GiBps` | [$\beta$ (soft) budget](./architecture.md#budgets): soft disk-bandwidth capacity ([unit](#unit)). |
-| `disk_bw_max_load` | `.disk_bw_max_load` | `.disk_bw_max_load` | `0.8`     | [$\beta$ (soft) budget](./architecture.md#budgets): disk-bandwidth load threshold, a fraction `0.0`–`1.0` of the cap. |
-| `net_bw_cap`       | `.net_bw_cap`       | `.net_bw_cap`       | `1 GiBps` | [$\beta$ (soft) budget](./architecture.md#budgets): soft network-bandwidth capacity ([unit](#unit)). |
-| `net_bw_max_load`  | `.net_bw_max_load`  | `.net_bw_max_load`  | `0.8`     | [$\beta$ (soft) budget](./architecture.md#budgets): network-bandwidth load threshold, a fraction `0.0`–`1.0` of the cap. |
+| `mem_max`          | `.mem_max`          | `.mem_max`          | `4 GiB`   | [Reserved](./architecture.md#budgets) capacity: total RAM ([unit](#unit)) the node offers VMs. Must not exceed available system memory. |
+| `disk_max`         | `.disk_max`         | `.disk_max`         | `4 GiB`   | [Reserved](./architecture.md#budgets) capacity: total disk ([unit](#unit)) the node offers VMs. Must not exceed available disk or Hyper won't boot. |
+| `cpu_max_load`     | `.cpu_max_load`     | `.cpu_max_load`     | `0.8`     | [Shared](./architecture.md#budgets) busy threshold: refuse VMs that would push live CPU load past this fraction (`0.0`–`1.0`) of the node's cores. |
+| `cpu_max_cap`      | `.cpu_max_cap`      | `.cpu_max_cap`      | `4.0`     | **Currently unused.** Parsed and validated, but scheduling takes CPU capacity from the node's core count. An explicit `nil` in `config.exs` is accepted. |
+| `disk_bw_cap`      | `.disk_bw_cap`      | `.disk_bw_cap`      | `1 GiBps` | [Shared](./architecture.md#budgets) capacity: the node's disk bandwidth ([unit](#unit)). |
+| `disk_bw_max_load` | `.disk_bw_max_load` | `.disk_bw_max_load` | `0.8`     | [Shared](./architecture.md#budgets) busy threshold: fraction (`0.0`–`1.0`) of `disk_bw_cap` that may be in use. |
+| `net_bw_cap`       | `.net_bw_cap`       | `.net_bw_cap`       | `1 GiBps` | [Shared](./architecture.md#budgets) capacity: the node's network bandwidth ([unit](#unit)). |
+| `net_bw_max_load`  | `.net_bw_max_load`  | `.net_bw_max_load`  | `0.8`     | [Shared](./architecture.md#budgets) busy threshold: fraction (`0.0`–`1.0`) of `net_bw_cap` that may be in use. |
 
 <!-- tabs open -->
 ### `config.exs`
@@ -270,7 +293,7 @@ keys you need to change.
 ```elixir
 config :hyper, Hyper.Cfg.Budget,
   mem_max: Unit.Information.gib(4),
-  disk_max: Unit.Information.gib(64),
+  disk_max: Unit.Information.gib(4),
   cpu_max_load: 0.8,
   cpu_max_cap: 4.0,
   disk_bw_cap: Unit.Bandwidth.gibps(1),
@@ -284,7 +307,7 @@ config :hyper, Hyper.Cfg.Budget,
 ```toml
 [budget]
 mem_max = "4GiB"
-disk_max = "64GiB"
+disk_max = "4GiB"
 cpu_max_load = 0.8
 cpu_max_cap = 4.0
 disk_bw_cap = "1GiBps"
@@ -300,8 +323,8 @@ Hyper requires Linux images for the architectures it runs on:
 
 | Config Key | `config.exs` | `config.toml` | Default                                                                                      | Notes |
 | ---------- | ------------ | ------------- | -------------------------------------------------------------------------------------------- | ----- |
-| `amd64`    | `.amd64`     | `.amd64`      | Automatically downloaded from [hyper-vmlinux](https://github.com/harmont-dev/hyper-vmlinux). | [Absolute Path](#absolute-path). |
-| `aarch64`  | `.aarch64`   | `.aarch64`    | Automatically downloaded from [hyper-vmlinux](https://github.com/harmont-dev/hyper-vmlinux). | [Absolute Path](#absolute-path). |
+| `amd64`    | `.amd64`     | `.amd64`      | Automatically downloaded from [hyper-vmlinux](https://github.com/hypervm-sh/hyper-vmlinux). | [Absolute Path](#absolute-path). |
+| `aarch64`  | `.aarch64`   | `.aarch64`    | Automatically downloaded from [hyper-vmlinux](https://github.com/hypervm-sh/hyper-vmlinux). | [Absolute Path](#absolute-path). |
 
 <!-- tabs open -->
 ### `config.exs`
@@ -397,7 +420,7 @@ necessary.
 ### `config.exs`
 
 ```elixir
-config :hyper, Hyper.Cfg.Img.Gc,
+config :hyper, Hyper.Cfg.Gc,
   batch_size: 200,
   batch_pause: Unit.Time.ms(100),
   sweep_interval: Unit.Time.s(60),
@@ -545,6 +568,10 @@ jailer      = "/opt/firecracker/jailer"
 [jails]
 cgroup = "hyper"
 uid_gid_range = [900000, 999999]
+
+[net]
+uplink = "eth0"
+ipv6_prefix = "2001:db8::/64"
 
 [grpc]
 enabled = true

@@ -156,8 +156,8 @@ work_dir = "/srv/hyper"
 
 # Paths to every external binary hyper uses. All paths must be absolute.
 #
-# The privileged binaries the setuid helper runs (firecracker, jailer, dmsetup,
-# losetup) must be root-owned and not group/world writable -- the
+# The privileged binaries the setuid helper runs (firecracker, jailer,
+# dmsetup) must be root-owned and not group/world writable -- the
 # helper refuses them otherwise. The node-run tools (skopeo, umoci, mke2fs,
 # debugfs) have no such requirement.
 [tools]
@@ -169,7 +169,6 @@ jailer = "/opt/firecracker/jailer"
 
 # optional -- privileged tools, default to /usr/sbin/<name>.
 # dmsetup  = "/usr/sbin/dmsetup"
-# losetup  = "/usr/sbin/losetup"
 # nft      = "/usr/sbin/nft"
 
 # optional -- node-run tools. skopeo/mke2fs/debugfs default to the name on
@@ -331,8 +330,7 @@ subdirectory already exists – the node only creates it lazily on first image
 load, so pre-create it now:
 
 ```sh
-sudo mkdir -p /srv/hyper/layers
-sudo chown -R hyper:hyper /srv/hyper
+sudo install -d -o hyper -g hyper -m 0700 /srv/hyper /srv/hyper/layers
 ```
 
 ## Installation
@@ -346,13 +344,13 @@ runner.
 ```elixir
 def deps do
   [
-    {:hypervm, "~> 0.1"}
+    {:hyper, "~> 0.1", hex: :hypervm}
   ]
 end
 ```
 
 Then `mix deps.get && mix compile`. Alternatively, work from a source
-checkout of the [repository](https://github.com/harmont-dev/hyper) – every
+checkout of the [repository](https://github.com/hypervm-sh/hyper) – every
 step below is identical.
 
 ### Firecracker
@@ -417,6 +415,30 @@ sudo install -o root -g hyper -m 4750 \
   /usr/local/libexec/hyper/hyper-suidhelper
 ```
 
+### Udev
+
+If you have `udev` (you probably do), make sure you install Hyper's udev rule:
+
+```sh
+sudo install -o root -g root -m 0644 deps/hyper/priv/udev/10-hyper.rules /etc/udev/rules.d/
+sudo udevadm control --reload
+```
+
+Hyper will fail to boot if this is not set.
+
+### LVM
+
+If you have LVM on your host, make sure you filter out Hyper devices, by adding
+something like:
+
+```text
+devices {
+    global_filter = [ "r|^/dev/mapper/hyper-|" ]
+}
+```
+
+Hyper will fail to boot if this is not set.
+
 ### Database Migrations
 
 With PostgreSQL reachable (see above) and your database credentials configured
@@ -427,6 +449,43 @@ database – once per cluster, from any node:
 mix ecto.create -r Hyper.Img.Db.Repo
 mix ecto.migrate -r Hyper.Img.Db.Repo
 ```
+
+### Kernels
+
+Hyper relies on your host kernel, as well as each guest's kernel. The latter is
+built-in to Hyper and automatically shipped, but you are responsible for
+ensuring the former is safe and secure.
+
+#### Host Security
+
+**You are responsible for running hosts with safe kernels.** That being said,
+Hyper will refuse to boot on kernels exposed to some known guest-to-host
+escapes:
+
+| Advisory | Reachable via | Mitigation on a distro kernel |
+|----------|---------------|-------------------------------|
+| [Januscape (CVE-2026-53359)](https://www.cve.org/CVERecord?id=CVE-2026-53359) | x86 KVM nested virtualization | disable nesting (below) |
+| [Zapscape (CVE-2026-64561)](https://www.cve.org/CVERecord?id=CVE-2026-64561) | x86 KVM nested virtualization | disable nesting (below) |
+| [PwnEscape (CVE-2026-99999)](https://www.cve.org/CVERecord?id=CVE-2026-99999) | every VM's virtio-net NIC | none |
+
+> ##### Disabling Nesting
+>
+> You can disable nesting on a kernel:
+>
+> ```sh
+> printf 'options kvm_intel nested=0\noptions kvm_amd nested=0\n' \
+>     | sudo tee /etc/modprobe.d/hyper-kvm.conf
+>
+> # Reload the vendor module (fails while any VM is running).
+> for m in kvm_intel kvm_amd; do
+>   [ -e /sys/module/$m ] && sudo modprobe -r $m && sudo modprobe $m
+> done
+>
+> cat /sys/module/kvm_*/parameters/nested # must print N (Intel) or 0 (AMD)
+> ```
+
+Hyper may not be able to prove that your kernel is secure. You may need to
+[override the kernel check](./config.md#security-configuration).
 
 ## Booting
 
@@ -447,3 +506,56 @@ For production, run it under a supervisor of your choice (e.g. a systemd unit
 with `User=hyper`). Nodes that join the BEAM cluster become additional VM
 runners automatically.
 
+### Clustering with distributed Erlang
+
+Hyper clusters via [distributed
+Erlang](https://www.erlang.org/doc/system/distributed.html). To get started
+clustering Hyper:
+
+1. Generate a random
+   [cookie](https://www.erlang.org/doc/system/distributed.html#security) **once
+   per cluster**. For example, you can run:
+
+   ```sh
+   sudo -Hu hyper sh -C -c '
+     umask 377
+     openssl rand -hex 32 > "$HOME/.erlang.cookie"
+   '
+   ```
+
+   **Keep this cookie secret and hidden.** An attacker with the cookie can read
+   all VM state.
+
+2. **Ideally** (although optionally), you have a private network between your
+   clustered machines. If that is the case:
+
+     - Limit [`epmd`](https://www.erlang.org/docs/22/man/epmd.html) via the
+       `ERL_EPMD_ADDRESS` environment variable to operate exclusively on this
+        private network.
+
+     - Additionally, harden Erlang via
+       `--erl '-kernel inet_dist_use_interface {your-ip}'` and
+       `--erl '-kernel inet_dist_listen_min 9100 inet_dist_listen_max 9109'`.
+
+     - Use a firewall to ban TCP ports 4369 and 9100-9109 on the main,
+       non-management network.
+
+   Having a private management network is a good idea.
+
+3. **Ideally** use [TLS
+   distribution](https://www.erlang.org/doc/apps/ssl/ssl_distribution.html) on
+   every peer. By default, Erlang distribution is unencrypted. Issue each node
+   its own cert and private key, using a CA dedicated to the cluster.
+   Enable TLS by passing
+   `--erl '-proto_dist inet_tls -ssl_dist_optfile /etc/hyper/ssl_dist.conf'`
+
+Assuming your private management IP addr is, an example invocation would be:
+
+```bash
+sudo -Hu hyper env ERL_EPMD_ADDRESS=10.20.0.11 \
+    iex --name hyper@10.20.0.11 \
+    --erl '-kernel inet_dist_use_interface {10,20,0,11}' \
+    --erl '-kernel inet_dist_listen_min 9100 inet_dist_listen_max 9109' \
+    --erl '-proto_dist inet_tls -ssl_dist_optfile /etc/hyper/ssl_dist.conf' \
+    -S mix
+```

@@ -6,23 +6,22 @@
   <a href="https://hex.pm/packages/hypervm"><img src="https://img.shields.io/hexpm/v/hypervm.svg" alt="Hex.pm version" /></a>
   <a href="https://hexdocs.pm/hypervm/"><img src="https://img.shields.io/badge/docs-hexdocs-purple.svg" alt="Hexdocs" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/hexpm/l/hypervm.svg" alt="License: MIT" /></a>
-  <a href="https://github.com/harmont-dev/hyper/commits/main"><img src="https://img.shields.io/github/last-commit/harmont-dev/hyper.svg" alt="Last commit" /></a>
-  <a href="https://codecov.io/gh/harmont-dev/hyper"><img src="https://codecov.io/gh/harmont-dev/hyper/branch/main/graph/badge.svg" alt="Coverage" /></a>
-  <a href="https://discord.gg/hm-dev"><img src="https://img.shields.io/discord/1503184719578136576?logo=discord&label=discord" alt="Discord" /></a>
-  <a href="https://deepwiki.com/harmont-dev/hyper"><img src="https://deepwiki.com/badge.svg" alt="Ask DeepWiki" /></a>
+  <a href="https://github.com/hypervm-sh/hyper/commits/main"><img src="https://img.shields.io/github/last-commit/hypervm-sh/hyper.svg" alt="Last commit" /></a>
+  <a href="https://codecov.io/gh/hypervm-sh/hyper"><img src="https://codecov.io/gh/hypervm-sh/hyper/branch/main/graph/badge.svg" alt="Coverage" /></a>
+  <a href="https://discord.gg/hypervm"><img src="https://img.shields.io/discord/1503184719578136576?logo=discord&label=discord" alt="Discord" /></a>
+  <a href="https://deepwiki.com/hypervm-sh/hyper"><img src="https://img.shields.io/badge/Ask-DeepWiki-blue.svg" alt="Ask DeepWiki" /></a>
   <img src="https://img.shields.io/badge/elixir-~%3E%201.20-4B275F.svg" alt="Elixir ~> 1.20" />
 </p>
 
-_This project is primarily developed by [harmont.dev](https://harmont.dev)
+_This project is primarily developed by [hypervm.sh](https://hypervm.sh)
 which uses it as the core VM orchestrator._
 
-> **Status:** early and under active development. Interfaces and behavior are
-> expected to change.
+> **Status:** Pre-1.0. Interfaces and behavior are subject to change.
 
 Hyper is a distributed orchestrator for
-[Firecracker](https://firecracker-microvm.github.io/) microVMs. Hyper fits the
-same niche as [Daytona](https://github.com/daytonaio/daytona),
-[Runloop](https://runloop.ai/) and similar.
+[Firecracker](https://firecracker-microvm.github.io/) microVMs. Hyper lets you
+run a cloud of MicroVMs on your own bare metal hardware. What AWS does with
+EC2, Hyper lets you do on your own compute.
 
 ## Quick Start
 
@@ -30,7 +29,9 @@ On an Ubuntu/Debian machine with KVM (bare metal, or a cloud instance with
 nested virtualization):
 
 ```sh
-git clone https://github.com/harmont-dev/hyper && cd hyper
+git clone https://github.com/hypervm-sh/hyper && cd hyper
+
+# NOTE - Run as your normal user; do not use sudo ./setup.sh.
 ./setup.sh    # one-time host provisioning (asks for sudo)
 iex -S mix    # boot a Hyper node
 ```
@@ -40,18 +41,24 @@ Then load an OCI image and boot it:
 ```elixir
 {:ok, img_id} = Hyper.Img.OciLoader.load("docker.io/library/alpine:3.19")
 {:ok, vm} = Hyper.create_vm(%Hyper.Vm.Spec{img_id: img_id, type: :micro})
+:ok = Hyper.await_boot(vm)
 {:ok, %{stdout: "hello\n"}} = Hyper.exec(vm, ["/bin/echo", "hello"])
 ```
 
-That's a real Firecracker microVM with a copy-on-write rootfs – the
-[quickstart guide](https://hexdocs.pm/hypervm/quickstart.html) has the
-details. To embed Hyper in your own application instead, add it to your Mix
-project:
+You can use the gRPC API too:
+
+```
+TODO CLAUDE FILL THIS IN
+```
+
+For more details, see the [quickstart
+guide](https://hexdocs.pm/hypervm/quickstart.html). You can embed Hyper in your
+own Elixir application instead:
 
 ```elixir
 def deps do
   [
-    {:hypervm, "~> 0.1"}
+    {:hyper, "~> 0.1", hex: :hypervm}
   ]
 end
 ```
@@ -63,39 +70,35 @@ integrating Hyper.
 
 ## Features
 
-- **Fully distributed** – nodes that are added to the cluster automatically
-  become VM runners.
+- **Fully distributed** – Hyper runs across many bare metal machines. Most
+  hypervisors I've seen online are designed to run on one node. Hyper lets you
+  run thousands, even small boxes.
 - **Affinity-based scheduling** – Hyper automatically schedules new VMs on
-  nodes with the most shared resources. Forked VMs prefer being scheduled on
-  nodes where the original VM ran, with fallbacks across the cluster.
+  nodes with the most available resources.
 - **Disk layering** – Forking virtual machines creates thin COW layers rather
-  than full disk snapshots. This gives Hyper a significant performance edge
-  over sandbox providers which do not implement this.
-- **Telemetry** – Hyper is mostly fully instrumented with
-  [Otel](https://opentelemetry.io/) so you get full traces on if/why things are
-  not performing as expected.
+  than full disk snapshots. These layers are designed to be stored on networked
+  storage, but are cached on local hypervisor disks.
+- **Telemetry** – Hyper is instrumented with [Otel](https://opentelemetry.io/)
+  so you get full traces on if/why things are not performing as expected.
 - **Minimal stack** – Hyper makes very few assumptions on your cloud, and only
   requires a Postgres database as a minimal external dependency.
-- **🔮 BEAM-native** – Hyper is written on the
-  [BEAM](https://en.wikipedia.org/wiki/BEAM_(Erlang_virtual_machine)). This
-  means that fault-tolerance is built into the virtual machine, and allows you
-  to interactively debug any issues you run into.
 - **gRPC Interface** – although the author exclusively uses Hyper through the
   BEAM-native interfaces, we recognize this may not be ideal for all languages
   and existing stacks. For that reason, Hyper has a GRPC interface, so you can
   call it from any language you already use.
-  ⚠️ The gRPC API is unauthenticated and off by default — bind it to a trusted network or front it with an authenticating proxy. See [the gRPC guide](docs/grpc.md).
+  **The gRPC API is unauthenticated and off by default.**
+  See [the gRPC guide](https://hypervm.hexdocs.pm/0.2.0/grpc.html).
 
 ## Docs
 
 Full docs on getting started, as well as useful diagrams are available on
 [Hexdocs](https://hexdocs.pm/hypervm/). There exists a
-[Deepwiki](https://deepwiki.com/harmont-dev/hyper) **but this is AI-generated
+[Deepwiki](https://deepwiki.com/hypervm-sh/hyper) **but this is AI-generated
 and is not the source of truth.** Use the Deepwiki to fill in the blanks where
 the Hexdocs are lacking. **We actively urge you to open issues/PRs for missing
 Hexdocs documentation.**
 
-## Why?
+## Comparison
 
 The reason I have written this is because I was slightly dissatisfied with
 existing products. Not to slander any other products (I have a lot of respect
@@ -110,7 +113,7 @@ not enjoy existing products:
   do not want to maintain your code and want a Slack channel with really awesome
   people, go with Daytona.** Hyper is a technical-first product, and
   consequently we do not offer guaranteed support, SLAs, or polished SDKs. There
-  is a [community Discord](https://discord.gg/hm-dev) where you can ask
+  is a [community Discord](https://discord.gg/hypervm) where you can ask
   questions, but please do not expect dedicated support.
 - [Freestyle.sh](https://www.freestyle.sh/) is amazing in terms of performance,
   and probably beats Hyper on performance alone, however, the incredible

@@ -3,9 +3,8 @@
 Boot a real Firecracker microVM on your own Linux machine in about five
 minutes.
 
-This is the fastest path to a running Hyper node. It is a dev/eval setup – for
-a production install (dedicated system user, managed PostgreSQL, systemd)
-follow the [installation guide](install.md).
+Note this is a dev/eval setup – for a production install (dedicated system
+user, managed PostgreSQL, systemd) follow the [installation guide](install.md).
 
 ## What you need
 
@@ -27,7 +26,8 @@ error before touching the host.
 ## Run it
 
 ```sh
-git clone https://github.com/harmont-dev/hyper && cd hyper
+git clone https://github.com/hypervm-sh/hyper && cd hyper
+# NOTE - Run as your normal user; do not use sudo ./setup.sh.
 ./setup.sh    # one-time host provisioning (asks for sudo)
               # NOTE: please read this script and ensure you're comfortable
               # with it
@@ -42,6 +42,7 @@ In the `iex` shell:
 ```elixir
 {:ok, img_id} = Hyper.Img.OciLoader.load("docker.io/library/alpine:3.19")
 {:ok, vm} = Hyper.create_vm(%Hyper.Vm.Spec{img_id: img_id, type: :micro})
+:ok = Hyper.await_boot(vm)
 {:ok, %{stdout: "hello\n"}} = Hyper.exec(vm, ["/bin/echo", "hello"])
 ```
 

@@ -20,6 +20,8 @@ info() { printf '\033[1;34m==>\033[0m %s\n' "$*"; }
 fail() { printf '\033[1;31mERROR:\033[0m %s\n' "$*" >&2; exit 1; }
 have() { command -v "$1" >/dev/null 2>&1; }
 
+[ "$(id -u)" -eq 0 ] && fail "Do not run ./setup.sh as root."
+
 [ -e /dev/kvm ] \
   || fail "no /dev/kvm -- Hyper needs a Linux host with KVM (bare metal, or a cloud instance with nested virtualization)"
 [ "$(stat -fc %T /sys/fs/cgroup)" = cgroup2fs ] \
@@ -60,10 +62,30 @@ printf 'dm_snapshot\ndm_thin_pool\nloop\n' \
 sudo dmsetup targets | grep -q thin-pool \
   || fail "thin-pool dm target missing after modprobe"
 
+info "guest disks hidden from udev and LVM"
+sudo install -o root -g root -m 0644 priv/udev/10-hyper.rules /etc/udev/rules.d/
+sudo udevadm control --reload
+if ! sudo lvmconfig devices/global_filter >/dev/null 2>&1; then
+  printf 'devices {\n\tglobal_filter = [ "r|^/dev/mapper/hyper-|" ]\n}\n' \
+    | sudo tee -a /etc/lvm/lvmlocal.conf >/dev/null
+fi
+
 info "forwarding"
 printf 'net.ipv4.ip_forward = 1\nnet.ipv6.conf.all.forwarding = 1\n' \
   | sudo tee /etc/sysctl.d/90-hyper.conf >/dev/null
 sudo sysctl -q -p /etc/sysctl.d/90-hyper.conf
+
+info "KVM nested virtualization off (boot guard: Januscape/Zapscape)"
+printf 'options kvm_intel nested=0\noptions kvm_amd nested=0\n' \
+  | sudo tee /etc/modprobe.d/hyper-kvm.conf >/dev/null
+for m in kvm_intel kvm_amd; do
+  [ -e "/sys/module/$m/parameters/nested" ] || continue
+  case "$(cat "/sys/module/$m/parameters/nested")" in
+    N | 0) ;;
+    *) { sudo modprobe -r "$m" && sudo modprobe "$m"; } \
+      || fail "could not reload $m with nested=0 -- stop running VMs and retry" ;;
+  esac
+done
 
 # Ubuntu ships thin_dump as a symlink into pdata_tools; the helper's SafeBin
 # rejects symlinks, so install a dereferenced hard copy under the name the
@@ -109,11 +131,9 @@ echo 'd /sys/fs/cgroup/hyper 0755 root root -' \
   | sudo tee /etc/tmpfiles.d/hyper-cgroup.conf >/dev/null
 
 info "work dir ($WORK_DIR)"
-sudo mkdir -p "$WORK_DIR"
-sudo chown "$(id -u):$(id -g)" "$WORK_DIR"
 # layers/ must pre-exist: boot validation (Layer.Repo.test_system) checks
 # it, and the node only creates it lazily on first image load.
-mkdir -p "$WORK_DIR/layers"
+sudo install -d -o "$(id -u)" -g "$(id -g)" -m 0700 "$WORK_DIR" "$WORK_DIR/layers"
 
 info "compiling hyper (first run builds two Rust crates -- takes a while)"
 mix deps.get
@@ -127,7 +147,7 @@ sudo mkdir -p /opt/firecracker
 sudo chown -R "$(id -u):$(id -g)" /opt/firecracker
 mix firecracker.install
 sudo chown root:root /opt/firecracker /opt/firecracker/firecracker /opt/firecracker/jailer
-sudo chmod 0755 /opt/firecracker/firecracker /opt/firecracker/jailer
+sudo chmod 0755 /opt/firecracker /opt/firecracker/firecracker /opt/firecracker/jailer
 
 info "setuid helper"
 mix suidhelper.install --group "$(id -gn)"

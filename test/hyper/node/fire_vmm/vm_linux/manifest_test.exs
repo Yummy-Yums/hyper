@@ -27,7 +27,7 @@ defmodule Hyper.Node.FireVMM.VmLinux.ManifestTest do
     build = Manifest.default_for(:x86_64)
 
     assert Manifest.asset_url(build) ==
-             "https://github.com/harmont-dev/hyper-vmlinux/releases/download/" <>
-               "release-bab2b3a92382df318e60b6b52376d2a9f5b5456c/vmlinux-x86_64-6.1"
+             "https://github.com/hypervm-sh/hyper-vmlinux/releases/download/" <>
+               "release-c5b36f82d22df30ccbbb619e5697b2b6851cfcc4/vmlinux-x86_64-6.1"
   end
 end

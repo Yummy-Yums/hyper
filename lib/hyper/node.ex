@@ -26,11 +26,14 @@ defmodule Hyper.Node do
       Started before the VM supervisor so the host is networked before any VM
       boots.
 
-    * `Hyper.Node.Budget.Supervisor` - the node's resource budget: hard
-      memory/disk accounting (`Hyper.Node.Budget.Hard`) plus the `Sys.Mon`
-      real-time monitors backing the soft budget (`Hyper.Node.Budget.Soft`).
-      Lives here, not at the application root, because both are per-node and only
-      meaningful while this node hosts VMs.
+    * `Hyper.Node.Budget.Ledger` - holds the reservations themselves. If it
+      fails, the VM supervisor stops all local VMs before accounting restarts.
+
+    * `Hyper.Node.Budget.Hard` - admits VMs against the node's memory and disk
+      limits. If it fails, VMs keep running and it rebuilds from the ledger.
+
+    * `Hyper.Node.Budget.Supervisor` - monitors soft resource usage and
+      publishes the node's available budget to the cluster.
 
     * `Hyper.Node.Reaper` - a periodic, liveness-aware GC for per-VM host
       resources (orphaned firecracker cgroups and `hyper-rw-*` dm volumes) stranded
@@ -48,6 +51,8 @@ defmodule Hyper.Node do
   alias Hyper.Node.Vmlinux
 
   @vm_sup Hyper.Node.VMSupervisor
+  @boot_sup Hyper.Node.BootSupervisor
+  @quiesce_max_reply Unit.Information.kib(4)
 
   def start_link(_opts \\ []) do
     case test_system() do
@@ -64,11 +69,20 @@ defmodule Hyper.Node do
 
   @impl true
   def init(%Net.Ip.Host{} = host) do
+    id_pools = [Hyper.Node.Users, {Net, host}]
+
     vms = [
-      Hyper.Node.Users,
-      {Net, host},
+      %{
+        id: :id_pools,
+        type: :supervisor,
+        start: {Supervisor, :start_link, [id_pools, [strategy: :one_for_all, max_restarts: 0]]}
+      },
+      {Task.Supervisor, name: @boot_sup},
       {Registry, keys: :unique, name: FireVMM.Policy.registry()},
-      {DynamicSupervisor, name: @vm_sup, strategy: :one_for_one}
+      Hyper.Node.Budget.Ledger,
+      {DynamicSupervisor, name: @vm_sup, strategy: :one_for_one},
+      Hyper.Node.Budget.Hard,
+      Hyper.Node.Budget.Supervisor
     ]
 
     children = [
@@ -76,7 +90,6 @@ defmodule Hyper.Node do
       # (via Hyper.Node.Layer.active/0) as it advertises on init - so Layer must
       # be up first.
       Hyper.Node.Layer,
-      Hyper.Node.Budget.Supervisor,
       %{
         id: :vms,
         type: :supervisor,
@@ -99,14 +112,9 @@ defmodule Hyper.Node do
   @spec start_image_vm(Hyper.Vm.Id.t(), Hyper.Vm.Spec.t()) :: {:ok, pid()} | {:error, term()}
   @decorate with_span("Hyper.Node.start_image_vm", include: [:vm_id, :spec])
   def start_image_vm(vm_id, %Hyper.Vm.Spec{} = spec) do
-    with :ok <- Hyper.GuestService.ensure_loaded(spec.guest_services),
-         {:ok, uid, net_id} <- claim_ids(),
-         {:ok, mutable} <-
-           acquire_or_release(uid, net_id, fn ->
-             Img.create_mutable(spec.img_id, vm_id, Hyper.Vm.Instance.spec(spec.type).disk)
-           end) do
-      boot_with_mutable(vm_id, spec, uid, net_id, mutable)
-    end
+    boot(vm_id, spec, fn ->
+      Img.create_mutable(spec.img_id, vm_id, Hyper.Vm.Instance.spec(spec.type).disk)
+    end)
   end
 
   @doc """
@@ -126,18 +134,36 @@ defmodule Hyper.Node do
       guest_services: parent.guest_services
     }
 
+    boot(child_vm_id, spec, fn ->
+      Img.create_fork(
+        parent.img_id,
+        parent.vm_id,
+        child_vm_id,
+        Hyper.Vm.Instance.spec(parent.type).disk
+      )
+    end)
+  end
+
+  @spec boot(Hyper.Vm.Id.t(), Hyper.Vm.Spec.t(), (-> {:ok, pid()} | {:error, term()})) ::
+          {:ok, pid()} | {:error, term()}
+  defp boot(vm_id, spec, start_mutable) do
+    ctx = OpenTelemetry.Ctx.get_current()
+
+    @boot_sup
+    |> Task.Supervisor.async_nolink(fn ->
+      _ = OpenTelemetry.Ctx.attach(ctx)
+      claim_and_boot(vm_id, spec, start_mutable)
+    end)
+    |> Task.await(:infinity)
+  end
+
+  @spec claim_and_boot(Hyper.Vm.Id.t(), Hyper.Vm.Spec.t(), (-> {:ok, pid()} | {:error, term()})) ::
+          {:ok, pid()} | {:error, term()}
+  defp claim_and_boot(vm_id, spec, start_mutable) do
     with :ok <- Hyper.GuestService.ensure_loaded(spec.guest_services),
          {:ok, uid, net_id} <- claim_ids(),
-         {:ok, mutable} <-
-           acquire_or_release(uid, net_id, fn ->
-             Img.create_fork(
-               parent.img_id,
-               parent.vm_id,
-               child_vm_id,
-               Hyper.Vm.Instance.spec(parent.type).disk
-             )
-           end) do
-      boot_with_mutable(child_vm_id, spec, uid, net_id, mutable)
+         {:ok, mutable} <- acquire_or_release(uid, net_id, start_mutable) do
+      boot_with_mutable(vm_id, spec, uid, net_id, mutable)
     end
   end
 
@@ -221,6 +247,9 @@ defmodule Hyper.Node do
     Hyper.Node.FireVMM.Agent.exec(vm_id, argv, opts)
   end
 
+  @spec await_boot(Hyper.Vm.Id.t(), Unit.Time.t()) :: :ok | {:error, :timeout}
+  def await_boot(vm_id, timeout), do: Hyper.Node.FireVMM.Agent.await_boot(vm_id, timeout)
+
   @doc """
   The IPv6 address of the VM `vm_id` hosted **on this node**: the one its
   network lease holds. The node-local half of `Hyper.address/1`.
@@ -232,18 +261,17 @@ defmodule Hyper.Node do
   end
 
   @doc """
-  Fork the running VM `parent_vm_id` **onto this node**: budget-admitted like any
-  placement (`try_run/3`), erroring with the node's admission verdict
-  (`:mem_exhausted`, `:cpu_saturated`, ...) instead of falling back elsewhere.
-  The guest is asked to `sync` first (best-effort); the snapshot is otherwise
-  crash-consistent, like a power cut.
+  Fork the running VM `parent_vm_id` **onto this node** as `child_vm_id`:
+  budget-admitted like any placement (`try_run/3`), erroring with the node's
+  admission verdict (`:mem_exhausted`, `:cpu_saturated`, ...) instead of falling
+  back elsewhere. The guest is asked to `sync` first (best-effort); the snapshot
+  is otherwise crash-consistent, like a power cut.
   """
-  @spec fork_vm_local(Hyper.Vm.Id.t()) :: {:ok, pid()} | {:error, term()}
-  @decorate with_span("Hyper.Node.fork_vm_local", include: [:parent_vm_id])
-  def fork_vm_local(parent_vm_id) do
+  @spec fork_vm_local(Hyper.Vm.Id.t(), Hyper.Vm.Id.t()) :: {:ok, pid()} | {:error, term()}
+  @decorate with_span("Hyper.Node.fork_vm_local", include: [:parent_vm_id, :child_vm_id])
+  def fork_vm_local(parent_vm_id, child_vm_id) do
     with {:ok, parent} <- describe_vm(parent_vm_id) do
       _ = quiesce(parent_vm_id)
-      child_vm_id = Hyper.Vm.Id.generate()
       spec = Hyper.Vm.Instance.spec(parent.type)
 
       try_run(spec, fn -> start_forked_vm(child_vm_id, parent) end, &stop_image_vm/1)
@@ -265,7 +293,7 @@ defmodule Hyper.Node do
   # is deliberately ignored.
   @spec quiesce(Hyper.Vm.Id.t()) :: :ok
   defp quiesce(vm_id) do
-    _ = exec(vm_id, ["/bin/sync"], timeout: 2_000)
+    _ = exec(vm_id, ["/bin/sync"], timeout: 2_000, max_reply: @quiesce_max_reply)
     :ok
   end
 
@@ -379,7 +407,9 @@ defmodule Hyper.Node do
 
   @spec test_system :: {:ok, Net.Ip.Host.t()} | {:error, term()}
   def test_system do
-    with {:ok, _} <- Hyper.Cfg.Budget.load(),
+    with :ok <- Hyper.Node.KernelGuard.check(),
+         :ok <- Hyper.Node.WorkDir.secure(),
+         {:ok, _} <- Hyper.Cfg.Budget.load(),
          :ok <- check_firecracker_bins(),
          :ok <- Hyper.Node.FireVMM.VmLinux.Provider.ensure_installed(),
          :ok <- Hyper.Node.Vmlinux.test_system(),
@@ -387,6 +417,7 @@ defmodule Hyper.Node do
          :ok <- Hyper.Img.OciLoader.test_system(),
          :ok <- Hyper.Node.Users.test_system(),
          :ok <- Hyper.Node.Layer.Repo.test_system(),
+         :ok <- Hyper.Node.Udev.test_system(),
          :ok <- Hyper.SuidHelper.test_system(),
          {:ok, base, host} <- Hyper.SuidHelper.host_init(),
          :ok <- check_helper_base(base),
