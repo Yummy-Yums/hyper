@@ -105,7 +105,8 @@ defmodule Hyper.MixProject do
       # load hyper's `config/` or aliases. So the generator must be available in
       # every env that compiles hyper (deps included). `runtime: false` keeps it
       # compile-only and out of releases.
-      {:oapi_generator, "~> 0.4.0", runtime: false}
+      {:oapi_generator, "~> 0.4.0", runtime: false},
+      {:open_api_spex, "~> 3.21"}
     ]
   end
 

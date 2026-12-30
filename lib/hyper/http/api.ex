@@ -13,5 +13,4 @@ defmodule Hyper.Http.Api do
   # this is for extra context, code can be a msg as well
   # i don't know whether to 
   def error(code, message), do: %{error: %{code: code, message: message}}
-
 end

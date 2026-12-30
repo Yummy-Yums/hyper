@@ -16,21 +16,26 @@ defmodule Hyper.Http.Plugs.VerifyRequest do
     rules = opts[:required_fields] || %{}
 
     case Enum.find(rules, fn {{m, pattern}, _} ->
-      m == conn.method and path_matches?(pattern, conn.request_path) end) do
-      nil -> conn
+           m == conn.method and path_matches?(pattern, conn.request_path)
+         end) do
+      nil ->
+        conn
+
       {_rule, fields} ->
         verify_request!(conn.body_params, fields)
         conn
     end
-
   end
 
   @spec verify_request!(term(), [String.t()]) :: :ok
   def verify_request!(params, fields) when is_map(params) and not is_struct(params) do
     case Enum.filter(fields, &blank?(Map.get(params, &1))) do
-      [] -> :ok
-      _missing -> raise IncompleteRequestError,
-        message: "missing required field(s): #{Enum.join(fields, ", ")}"
+      [] ->
+        :ok
+
+      _missing ->
+        raise IncompleteRequestError,
+          message: "missing required field(s): #{Enum.join(fields, ", ")}"
     end
   end
 
@@ -44,7 +49,7 @@ defmodule Hyper.Http.Plugs.VerifyRequest do
   defp blank?(_), do: false
 
   defp path_matches?(pattern, path) do
-    split_path    = String.split(pattern, "/", trim: true)
+    split_path = String.split(pattern, "/", trim: true)
     split_segment = String.split(path, "/", trim: true)
 
     length(split_path) == length(split_segment) and

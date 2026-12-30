@@ -46,3 +46,5 @@ config :hyper, Hyper.Img.Db.Repo,
   password: "postgres",
   hostname: "localhost",
   pool_size: 10
+
+config :open_api_spex, :cache_adapter, OpenApiSpex.Plug.NoneCache

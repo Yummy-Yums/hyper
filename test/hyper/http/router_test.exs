@@ -53,7 +53,10 @@ defmodule Hyper.Http.RouterTest do
     assert conn.status == 503
 
     assert Jason.decode!(conn.resp_body) == %{
-             "status" => "Hyper System DB and Cluster not ready, Please try again later"
+             "error" => %{
+               "code" => "Internal Server Error",
+               "message" => "Hyper System DB and Cluster not ready, Please try again later"
+             }
            }
   end
 
@@ -70,7 +73,10 @@ defmodule Hyper.Http.RouterTest do
     assert conn.status == 503
 
     assert Jason.decode!(conn.resp_body) == %{
-             "status" => "Hyper System DB and Cluster not ready, Please try again later"
+             "error" => %{
+               "code" => "Internal Server Error",
+               "message" => "Hyper System DB and Cluster not ready, Please try again later"
+             }
            }
   end
 
@@ -94,7 +100,7 @@ defmodule Hyper.Http.RouterTest do
 
     conn =
       :get
-      |> conn("/v0/vms", %{page_size: 2, page_token: "tok"})
+      |> conn("/v0/vms?" <> URI.encode_query(page_size: 2, page_token: "tok"))
       |> Router.call(@opts)
 
     assert conn.status == 200
@@ -105,7 +111,7 @@ defmodule Hyper.Http.RouterTest do
            }
   end
 
-  test "GET /v0/vms list_vms endpoint with bad_token successfully returns 400" do
+  test "GET /v0/vms list_vms endpoint with bad_token returns 400" do
     Application.put_env(:hyper, Hyper.Http.Server,
       list_vms: fn
         2, "bogus_token" -> {:error, "29bee526-4d8d-4230-b3c9-c8e9f2c64896"}
@@ -115,20 +121,24 @@ defmodule Hyper.Http.RouterTest do
 
     conn =
       :get
-      |> conn("/v0/vms", %{page_size: 2, page_token: "bogus_token"})
+      |> conn("/v0/vms?" <> URI.encode_query(page_size: 2, page_token: "bogus_token"))
       |> Router.call(@opts)
 
     assert conn.status == 400
 
     assert Jason.decode!(conn.resp_body) == %{
-             "error" => "Could not fetch VMs. Bad page token 29bee526-4d8d-4230-b3c9-c8e9f2c64896"
+             "error" => %{
+               "code" => "Unavailable VMs",
+               "message" =>
+                 "Could not fetch VMs. Bad page token 29bee526-4d8d-4230-b3c9-c8e9f2c64896"
+             }
            }
   end
 
   test "GET /v0/vms/:id returns 200 successfully with correct id" do
     Application.put_env(:hyper, Hyper.Http.Server,
       get_vm: fn
-        "vm-on-node-1" -> {:found, %{"vm_id" => "vm-on-node-1"}}
+        "vm-on-node-1" -> {:found, "node-a@127.0.0.1"}
         _ -> :not_found
       end
     )
@@ -142,29 +152,33 @@ defmodule Hyper.Http.RouterTest do
 
     assert Jason.decode!(conn.resp_body) == %{
              "status" => "Found",
-             "vm" => %{"vm_id" => "vm-on-node-1"}
+             "vm" => "node-a@127.0.0.1"
            }
   end
 
-  test "POST /v0/vms successfully returns 400 when some fields are missing fields" do
+  test "POST /v0/vms returns 400 when required fields are missing" do
     payload_with_missing_fields = %{
       "image" => "alpine",
       "boot_args" => "arg_1"
     }
 
-    conn =
-      :post
-      |> conn("/v0/vms", payload_with_missing_fields)
+    req = json_conn(:post, "/v0/vms", payload_with_missing_fields)
 
     assert_raise Hyper.Http.Plugs.VerifyRequest.IncompleteRequestError, fn ->
-      Router.call(conn, @opts)
+      Router.call(req, @opts)
     end
 
-    assert {400, _headers, body} = sent_resp(conn)
-    assert body == "missing required field(s): instance_type"
+    assert {400, _headers, body} = sent_resp(req)
+
+    assert Jason.decode!(body) == %{
+             "error" => %{
+               "code" => "Bad Request",
+               "message" => "missing required field(s): image, instance_type, boot_args"
+             }
+           }
   end
 
-  test "POST /v0/vms successfully returns 201 for created_vms" do
+  test "POST /v0/vms returns 201 for created vms" do
     payload = %{
       "image" => "alpine",
       "boot_args" => "arg_1",
@@ -173,25 +187,22 @@ defmodule Hyper.Http.RouterTest do
 
     Application.put_env(:hyper, Hyper.Http.Server,
       create_vm: fn
-        _payload -> {:created, 23, "node-id", "2041:0:140F::875B:131B"}
+        _payload -> {:created, "vm-23", "node-id", "2041:0:140F::875B:131B"}
       end
     )
 
-    conn =
-      :post
-      |> conn("/v0/vms", payload)
-      |> Router.call(@opts)
+    conn = json_request(:post, "/v0/vms", payload)
 
     assert conn.status == 201
 
     assert Jason.decode!(conn.resp_body) == %{
              "status" => "created",
-             "vm_id" => 23,
+             "vm_id" => "vm-23",
              "ip_address" => "2041:0:140F::875B:131B"
            }
   end
 
-  test "POST /v0/vms successfully returns 503 for machine_unreachable" do
+  test "POST /v0/vms returns 503 for machine_unreachable" do
     payload = %{
       "image" => "alpine",
       "boot_args" => "arg_1",
@@ -204,74 +215,76 @@ defmodule Hyper.Http.RouterTest do
       end
     )
 
-    conn =
-      :post
-      |> conn("/v0/vms", payload)
-      |> Router.call(@opts)
+    conn = json_request(:post, "/v0/vms", payload)
 
     assert conn.status == 503
 
-    assert Jason.decode!(conn.resp_body) == %{"status" => "Machine Unreachable"}
+    assert Jason.decode!(conn.resp_body) == %{
+             "error" => %{
+               "code" => "Machine Unreachable",
+               "message" => "The Machine for VM creation is unreachable"
+             }
+           }
   end
 
-  test "POST /v0/vms/:id/fork successfully returns 503 forked when service crashes" do
+  test "POST /v0/vms/:id/fork returns 500 on unexpected service error" do
     Application.put_env(:hyper, Hyper.Http.Server,
-      fork_vm: fn
-        "invalid-node-1" -> {:error, "machine crashed"}
-        _ -> {:error, "machine crashed"}
-      end
+      fork_vm: fn _ -> {:error, "machine crashed"} end
     )
 
-    conn =
-      :post
-      |> conn("/v0/vms/invalid-node-1/fork")
-      |> Router.call(@opts)
+    req = json_conn(:post, "/v0/vms/invalid-node-1/fork", nil)
 
-    assert conn.status == 503
+    error =
+      assert_raise Plug.Conn.WrapperError, fn ->
+        Router.call(req, @opts)
+      end
+
+    assert {:case_clause, {:error, "machine crashed"}} = error.reason
+
+    assert {500, _headers, body} = sent_resp(req)
+    decoded = Jason.decode!(body)
+    assert decoded["error"]["code"] == "internal server error"
+    assert is_binary(decoded["error"]["message"])
   end
 
-  test "POST /v0/vms/:id/fork successfully returns 503 when is nil" do
+  test "POST /v0/vms/:id/fork returns 500 when machine is unreachable" do
     Application.put_env(:hyper, Hyper.Http.Server,
-      fork_vm: fn
-        nil -> {:error, :machine_unreachable}
-        _ -> {:error, "machine crashed"}
-      end
+      fork_vm: fn "invalid-node-1" -> {:error, :machine_unreachable} end
     )
 
-    conn =
-      :post
-      |> conn("/v0/vms/invalid-node-1/fork")
-      |> Router.call(@opts)
+    conn = json_request(:post, "/v0/vms/invalid-node-1/fork", nil)
 
-    assert conn.status == 503
+    assert conn.status == 500
+
+    assert Jason.decode!(conn.resp_body) == %{
+             "error" => %{
+               "code" => "Machine Unreachable",
+               "message" => "The Machine for VM forking is unreachable"
+             }
+           }
   end
 
-  test "POST /v0/vms/:id/fork successfully returns 204 with valid vm_id" do
+  test "POST /v0/vms/:id/fork returns 200 with valid vm_id" do
     id = "vm-on-node-2"
 
     Application.put_env(:hyper, Hyper.Http.Server,
       fork_vm: fn
         "vm-on-node-1" -> {:forked, id}
-        _ -> {:error, "not_found"}
+        _ -> {:error, :machine_unreachable}
       end
     )
 
-    conn =
-      :post
-      |> conn("/v0/vms/vm-on-node-1/fork")
-      |> Router.call(@opts)
+    conn = json_request(:post, "/v0/vms/vm-on-node-1/fork", nil)
 
     assert conn.status == 200
 
-    assert Jason.decode(conn.resp_body) ==
-             {:ok,
-              %{
-                "status" => "Forked",
-                "vm" => id
-              }}
+    assert Jason.decode!(conn.resp_body) == %{
+             "status" => "Forked",
+             "vm" => id
+           }
   end
 
-  test "POST /v0/vms/:id/stop successfully returns 200 with valid vm_id" do
+  test "POST /v0/vms/:id/stop returns 200 with valid vm_id" do
     Application.put_env(:hyper, Hyper.Http.Server,
       stop_vm: fn
         "vm-on-node-1" -> :ok
@@ -279,16 +292,13 @@ defmodule Hyper.Http.RouterTest do
       end
     )
 
-    conn =
-      :post
-      |> conn("/v0/vms/vm-on-node-1/stop")
-      |> Router.call(@opts)
+    conn = json_request(:post, "/v0/vms/vm-on-node-1/stop", nil)
 
     assert conn.status == 200
     assert Jason.decode!(conn.resp_body) == %{"status" => "Machine stopped"}
   end
 
-  test "POST /v0/vms/:id/stop successfully returns 503 with valid vm_id" do
+  test "POST /v0/vms/:id/stop returns 500 when machine is unreachable" do
     Application.put_env(:hyper, Hyper.Http.Server,
       stop_vm: fn
         "vm-on-node-1" -> {:error, :unreachable}
@@ -296,16 +306,19 @@ defmodule Hyper.Http.RouterTest do
       end
     )
 
-    conn =
-      :post
-      |> conn("/v0/vms/vm-on-node-1/stop")
-      |> Router.call(@opts)
+    conn = json_request(:post, "/v0/vms/vm-on-node-1/stop", nil)
 
-    assert conn.status == 404
-    assert Jason.decode!(conn.resp_body) == %{"status" => "Machine unreachable"}
+    assert conn.status == 500
+
+    assert Jason.decode!(conn.resp_body) == %{
+             "error" => %{
+               "code" => "Machine Unreachable",
+               "message" => "Machine with vm-on-node-1 for VM forking is unreachable"
+             }
+           }
   end
 
-  test "POST /v0/vms/:id/stop successfully returns 404 with valid vm_id" do
+  test "POST /v0/vms/:id/stop returns 404 with invalid vm_id" do
     Application.put_env(:hyper, Hyper.Http.Server,
       stop_vm: fn
         "vm-on-node-1" -> {:error, :not_found}
@@ -313,16 +326,19 @@ defmodule Hyper.Http.RouterTest do
       end
     )
 
-    conn =
-      :post
-      |> conn("/v0/vms/vm-on-node-1/stop")
-      |> Router.call(@opts)
+    conn = json_request(:post, "/v0/vms/vm-on-node-1/stop", nil)
 
     assert conn.status == 404
-    assert Jason.decode!(conn.resp_body) == %{"status" => "Machine with vm-on-node-1 not found"}
+
+    assert Jason.decode!(conn.resp_body) == %{
+             "error" => %{
+               "code" => "Not Found",
+               "message" => "Machine with vm-on-node-1 not found"
+             }
+           }
   end
 
-  test "GET /v0/vms/:id/usage successfully returns 404 for usage when vm id is invalid" do
+  test "GET /v0/vms/:id/usage returns 404 for usage when vm id is invalid" do
     Application.put_env(:hyper, Hyper.Http.Server,
       get_vm_usage: fn
         "invalid-node-1" -> :not_found
@@ -336,10 +352,15 @@ defmodule Hyper.Http.RouterTest do
 
     assert conn.status == 404
 
-    assert Jason.decode!(conn.resp_body) == %{"status" => "Machine with invalid-node-1 not found"}
+    assert Jason.decode!(conn.resp_body) == %{
+             "error" => %{
+               "code" => "Not Found",
+               "message" => "Machine with invalid-node-1 not found"
+             }
+           }
   end
 
-  test "GET /v0/vms/:id/usage successfully returns 200 for usage when node id is valid" do
+  test "GET /v0/vms/:id/usage returns 200 for usage when node id is valid" do
     Application.put_env(:hyper, Hyper.Http.Server,
       get_vm_usage: fn
         "vm-on-node-1" -> {:ok, 10_023}
@@ -356,7 +377,7 @@ defmodule Hyper.Http.RouterTest do
     assert Jason.decode!(conn.resp_body) == %{"vm_usage" => 10_023}
   end
 
-  test "PUT /v0/vms/:vm_id/set_firewall returns 200 " do
+  test "PUT /v0/vms/:vm_id/set_firewall returns 200" do
     firewall = %{
       "inbound" => [%{"protocol" => "tcp", "ports" => [22, 22]}],
       "outbound" => false
@@ -369,10 +390,7 @@ defmodule Hyper.Http.RouterTest do
       end
     )
 
-    conn =
-      :put
-      |> conn("/v0/vms/vm-on-node-1/set_firewall", %{"firewall" => firewall})
-      |> Router.call(@opts)
+    conn = json_request(:put, "/v0/vms/vm-on-node-1/set_firewall", %{"firewall" => firewall})
 
     assert conn.status == 200
     assert Jason.decode!(conn.resp_body) == %{"status" => "Firewall set"}
@@ -391,16 +409,19 @@ defmodule Hyper.Http.RouterTest do
       end
     )
 
-    conn =
-      :put
-      |> conn("/v0/vms/vm-on-node-1/set_firewall", %{"firewall" => firewall})
-      |> Router.call(@opts)
+    conn = json_request(:put, "/v0/vms/vm-on-node-1/set_firewall", %{"firewall" => firewall})
 
     assert conn.status == 404
-    assert Jason.decode!(conn.resp_body) == %{"status" => "Machine with vm-on-node-1 not found"}
+
+    assert Jason.decode!(conn.resp_body) == %{
+             "error" => %{
+               "code" => "Not Found",
+               "message" => "Machine with vm-on-node-1 not found"
+             }
+           }
   end
 
-  test "PUT /v0/vms/:vm_id/set_firewall returns 503" do
+  test "PUT /v0/vms/:vm_id/set_firewall returns 500 when unreachable" do
     firewall = %{
       "inbound" => [%{"protocol" => "tcp", "ports" => [22, 22]}],
       "outbound" => false
@@ -408,21 +429,19 @@ defmodule Hyper.Http.RouterTest do
 
     Application.put_env(:hyper, Hyper.Http.Server,
       set_firewall: fn
-        "vm-on-node-1", ^firewall -> {:error, :machine_unreachable}
+        "vm-on-node-1", ^firewall -> {:error, :unreachable}
         _, _ -> {:error, :runtime_error}
       end
     )
 
-    conn =
-      :put
-      |> conn("/v0/vms/vm-on-node-1/set_firewall", %{"firewall" => firewall})
-      |> Router.call(@opts)
+    conn = json_request(:put, "/v0/vms/vm-on-node-1/set_firewall", %{"firewall" => firewall})
 
-    assert conn.status == 503
-    assert Jason.decode!(conn.resp_body) == %{"status" => "Machine Unreachable"}
+    assert conn.status == 500
+    body = Jason.decode!(conn.resp_body)
+    assert body["error"]["code"] == "Machine Unreachable"
   end
 
-  test "PUT /v0/vms/:vm_id/set_firewall returns 500" do
+  test "PUT /v0/vms/:vm_id/set_firewall returns 500 on generic error" do
     firewall = %{
       "inbound" => [%{"protocol" => "tcp", "ports" => [22, 22]}],
       "outbound" => false
@@ -435,15 +454,15 @@ defmodule Hyper.Http.RouterTest do
       end
     )
 
-    conn =
-      :put
-      |> conn("/v0/vms/vm-on-node-1/set_firewall", %{"firewall" => firewall})
-      |> Router.call(@opts)
+    conn = json_request(:put, "/v0/vms/vm-on-node-1/set_firewall", %{"firewall" => firewall})
 
     assert conn.status == 500
 
     assert Jason.decode!(conn.resp_body) == %{
-             "status" => "Could not set firewall, try again later"
+             "error" => %{
+               "code" => "Internal Server Error",
+               "message" => "Could not set firewall, try again later"
+             }
            }
   end
 
@@ -458,9 +477,10 @@ defmodule Hyper.Http.RouterTest do
     )
 
     conn =
-      :post
-      |> conn("/v0/vms/vm-on-node-1/exec", %{"argv" => ["echo", "hello"], "opts" => %{}})
-      |> Router.call(@opts)
+      json_request(:post, "/v0/vms/vm-on-node-1/exec", %{
+        "argv" => ["echo", "hello"],
+        "opts" => %{}
+      })
 
     assert conn.status == 200
 
@@ -479,9 +499,10 @@ defmodule Hyper.Http.RouterTest do
     )
 
     conn =
-      :post
-      |> conn("/v0/vms/vm-on-node-1/exec", %{"argv" => ["ls", "/nope"], "opts" => %{}})
-      |> Router.call(@opts)
+      json_request(:post, "/v0/vms/vm-on-node-1/exec", %{
+        "argv" => ["ls", "/nope"],
+        "opts" => %{}
+      })
 
     assert conn.status == 200
 
@@ -500,15 +521,33 @@ defmodule Hyper.Http.RouterTest do
     )
 
     conn =
-      :post
-      |> conn("/v0/vms/vm-on-node-1/exec", %{"argv" => ["echo", "hello"], "opts" => %{}})
-      |> Router.call(@opts)
+      json_request(:post, "/v0/vms/vm-on-node-1/exec", %{
+        "argv" => ["echo", "hello"],
+        "opts" => %{}
+      })
 
     assert conn.status == 503
 
     assert Jason.decode!(conn.resp_body) == %{
-             "status" =>
-               "Could not execute request on Machine with vm-on-node-1, Please try again later"
+             "error" => %{
+               "code" => "Not Found",
+               "message" =>
+                 "Could not execute request on Machine with vm-on-node-1, Please try again later"
+             }
            }
+  end
+
+  defp json_request(method, path, body) do
+    method
+    |> json_conn(path, body)
+    |> Router.call(@opts)
+  end
+
+  defp json_conn(method, path, nil), do: conn(method, path)
+
+  defp json_conn(method, path, body) do
+    method
+    |> conn(path, Jason.encode!(body))
+    |> Plug.Conn.put_req_header("content-type", "application/json")
   end
 end

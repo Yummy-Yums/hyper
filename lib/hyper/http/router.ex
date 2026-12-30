@@ -1,13 +1,14 @@
 defmodule Hyper.Http.Router do
-
   use Plug.Router
   use Plug.ErrorHandler
 
   require Logger
-  alias Hyper.Http.Plugs.VerifyRequest
   alias Hyper.Http.Handlers
+  alias Hyper.Http.Plugs.VerifyRequest
 
   import Hyper.Http.Api, only: [error: 2]
+
+  plug(OpenApiSpex.Plug.PutApiSpec, module: Hyper.Http.ApiSpec)
 
   plug(:match)
 
@@ -32,7 +33,7 @@ defmodule Hyper.Http.Router do
   end
 
   get "/readyz" do
-    respond(conn,  Handlers.Health.ready())
+    respond(conn, Handlers.Health.ready())
   end
 
   get "/v0/vms" do
@@ -73,6 +74,10 @@ defmodule Hyper.Http.Router do
     respond(conn, Handlers.Vms.exec(vm_id, get_argv, get_opts))
   end
 
+  get "/openapi" do
+    OpenApiSpex.Plug.RenderSpec.call(conn, OpenApiSpex.Plug.RenderSpec.init([]))
+  end
+
   match _ do
     respond(conn, {404, error("Not Found", "endpoint not found")})
   end
@@ -101,11 +106,14 @@ defmodule Hyper.Http.Router do
   end
 
   def handle_errors(conn, %{kind: :error, reason: %Plug.Conn.InvalidQueryError{} = error}) do
-     respond(conn, {400, error("Bad Request", Exception.message(error))})
+    respond(conn, {400, error("Bad Request", Exception.message(error))})
   end
 
   def handle_errors(conn, %{kind: kind, reason: reason, stack: stack}) do
     Logger.error(Exception.format(kind, reason, stack))
-    respond(conn, {500, error("internal server error", reason)})
+    respond(conn, {500, error("internal server error", error_reason_message(reason))})
   end
+
+  defp error_reason_message(reason) when is_exception(reason), do: Exception.message(reason)
+  defp error_reason_message(reason), do: inspect(reason)
 end
